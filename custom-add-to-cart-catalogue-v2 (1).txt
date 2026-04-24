@@ -1,0 +1,1016 @@
+/**
+ * ================================================================
+ * CUSTOM ADD TO CART — Shortcode Edition
+ * For Elementor Pro Loop Grid + WooCommerce
+ * ================================================================
+ *
+ * USAGE IN ELEMENTOR LOOP ITEM TEMPLATE:
+ *   Add a "Shortcode" widget and paste: [cac_button]
+ *   Product ID is auto-detected from the loop context.
+ *
+ * VARIABLE PRODUCT POPUP:
+ *   - Button fires JS event + opens Elementor Popup by ID
+ *   - Popup contains a built-in variation form (swatches/dropdowns)
+ *   - Set your Elementor Popup ID in the CONFIG section below
+ *
+ * HOW TO INSTALL:
+ *   Paste into WPCode (PHP Snippet) or Custom Code plugin.
+ * ================================================================
+ */
+
+if ( ! defined( 'ABSPATH' ) ) exit;
+
+
+/* ================================================================
+   CONFIG — Edit these values
+   ================================================================ */
+
+define( 'CAC_POPUP_ELEMENTOR_ID', 0 );
+// ↑ Set this to your Elementor Popup post ID
+// Find it: Elementor → Popups → hover your popup → note the ID in URL
+// Example: define( 'CAC_POPUP_ELEMENTOR_ID', 1234 );
+
+
+/* ================================================================
+   1. CSS
+   ================================================================ */
+add_action( 'wp_head', function () { ?>
+<style id="cac-styles">
+
+/* ── +Add Button ── */
+.cac-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 8px 18px;
+    border: 1.5px solid #222;
+    border-radius: 100px;
+    background: #fff;
+    color: #222;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background .2s, color .2s, transform .15s, box-shadow .2s;
+    white-space: nowrap;
+    line-height: 1;
+    letter-spacing: .01em;
+    box-shadow: none;
+}
+.cac-btn:hover {
+    background: #222;
+    color: #fff;
+    transform: scale(1.03);
+    box-shadow: 0 4px 14px rgba(0,0,0,.13);
+}
+.cac-btn svg { flex-shrink: 0; }
+.cac-btn.loading {
+    opacity: .5;
+    pointer-events: none;
+}
+
+/* ── Quantity Selector ── */
+.cac-qty {
+    display: none;
+    align-items: center;
+    border: 1.5px solid #222;
+    border-radius: 100px;
+    background: #fff;
+    overflow: hidden;
+}
+.cac-qty.active {
+    display: inline-flex;
+    animation: cacPop .2s cubic-bezier(.34,1.56,.64,1);
+}
+@keyframes cacPop {
+    from { opacity:0; transform:scale(.85); }
+    to   { opacity:1; transform:scale(1); }
+}
+.cac-qty-btn {
+    width: 34px;
+    height: 34px;
+    border: none;
+    background: transparent;
+    color: #222;
+    font-size: 17px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: background .15s;
+    flex-shrink: 0;
+    line-height: 1;
+}
+.cac-qty-btn:hover { background: #f0f0f0; }
+.cac-qty-btn:disabled { opacity: .35; cursor: default; }
+.cac-qty-num {
+    min-width: 26px;
+    text-align: center;
+    font-size: 13px;
+    font-weight: 700;
+    color: #222;
+    user-select: none;
+}
+
+/* ── Variation Modal Overlay ── */
+.cac-modal-overlay {
+    display: none;
+    position: fixed;
+    inset: 0;
+    background: rgba(0,0,0,.45);
+    z-index: 99998;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+}
+.cac-modal-overlay.active {
+    display: flex;
+    animation: cacFadeIn .2s ease;
+}
+@keyframes cacFadeIn {
+    from { opacity:0; }
+    to   { opacity:1; }
+}
+.cac-modal {
+    background: #fff;
+    border-radius: 16px;
+    padding: 28px 24px 24px;
+    width: 100%;
+    max-width: 380px;
+    box-shadow: 0 20px 60px rgba(0,0,0,.2);
+    position: relative;
+    animation: cacSlideUp .25s cubic-bezier(.34,1.4,.64,1);
+}
+@keyframes cacSlideUp {
+    from { transform: translateY(30px); opacity:0; }
+    to   { transform: translateY(0);    opacity:1; }
+}
+.cac-modal-close {
+    position: absolute;
+    top: 14px; right: 16px;
+    background: none;
+    border: none;
+    font-size: 22px;
+    color: #888;
+    cursor: pointer;
+    line-height: 1;
+    padding: 4px;
+}
+.cac-modal-close:hover { color: #222; }
+.cac-modal-product-name {
+    font-size: 15px;
+    font-weight: 700;
+    color: #111;
+    margin: 0 0 16px;
+    padding-right: 24px;
+    line-height: 1.3;
+}
+.cac-modal-price {
+    font-size: 13px;
+    color: #555;
+    margin: -10px 0 16px;
+}
+
+/* ── Attribute Row ── */
+.cac-attr-row {
+    margin-bottom: 14px;
+}
+.cac-attr-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: #555;
+    text-transform: uppercase;
+    letter-spacing: .06em;
+    margin-bottom: 7px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+.cac-attr-label .cac-selected-val {
+    font-weight: 400;
+    color: #111;
+    text-transform: none;
+    letter-spacing: 0;
+}
+
+/* ── Swatch Buttons ── */
+.cac-swatches {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 7px;
+}
+.cac-swatch {
+    padding: 5px 14px;
+    border: 1.5px solid #ddd;
+    border-radius: 100px;
+    font-size: 12px;
+    font-weight: 500;
+    color: #333;
+    cursor: pointer;
+    transition: border-color .15s, background .15s, color .15s;
+    background: #fff;
+    white-space: nowrap;
+}
+.cac-swatch:hover {
+    border-color: #222;
+}
+.cac-swatch.selected {
+    border-color: #222;
+    background: #222;
+    color: #fff;
+}
+.cac-swatch.out-of-stock {
+    opacity: .4;
+    cursor: not-allowed;
+    text-decoration: line-through;
+}
+
+/* ── Modal CTA ── */
+.cac-modal-footer {
+    margin-top: 20px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+.cac-modal-add-btn {
+    flex: 1;
+    padding: 11px 20px;
+    background: #222;
+    color: #fff;
+    border: none !important;
+    border-radius: 100px;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background .2s, transform .15s;
+}
+.cac-modal-add-btn:hover { background: #000; transform: scale(1.02); }
+.cac-modal-add-btn:disabled { background: #aaa; cursor: default; transform: none; }
+.cac-modal-add-btn.loading { opacity:.6; pointer-events:none; }
+.cac-modal-error {
+    font-size: 12px;
+    color: #e44;
+    margin-top: 8px;
+    display: none;
+}
+
+/* ── Toast ── */
+.cac-toast {
+    position: fixed;
+    bottom: 24px;
+    left: 50%;
+    transform: translateX(-50%) translateY(16px);
+    background: #111;
+    color: #fff;
+    padding: 9px 20px;
+    border-radius: 100px;
+    font-size: 12.5px;
+    font-weight: 500;
+    opacity: 0;
+    pointer-events: none;
+    z-index: 999999;
+    transition: opacity .22s, transform .22s;
+    white-space: nowrap;
+}
+.cac-toast.show {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+}
+	/* ============================================================
+   CAC Button — Custom Color & Mobile Size
+   Add this via WPCode as a CSS snippet,
+   OR paste inside the <style id="cac-styles"> block in your PHP.
+   ============================================================ */
+
+/* ── Brand color variables (change only here if you update later) ── */
+:root {
+    --cac-color:       #8ec04d;
+    --cac-color-dark:  #78a83e;   /* hover: slightly darker */
+    --cac-color-text:  #ffffff;
+}
+
+/* ── +Add Button ── */
+.cac-btn {
+    border-color: var(--cac-color) !important;
+    background:   var(--cac-color) !important;
+    color:        var(--cac-color-text) !important;
+}
+.cac-btn svg path {
+    stroke: var(--cac-color-text) !important;
+}
+.cac-btn:hover {
+    background:   var(--cac-color-dark) !important;
+    border-color: var(--cac-color-dark) !important;
+    color:        var(--cac-color-text) !important;
+    box-shadow:   0 4px 14px rgba(142, 192, 77, 0.35) !important;
+}
+
+/* ── Quantity Selector ── */
+.cac-qty {
+    border-color: var(--cac-color) !important;
+}
+.cac-qty-btn {
+    color: var(--cac-color-dark) !important;
+}
+.cac-qty-btn:hover {
+    background: rgba(142, 192, 77, 0.12) !important;
+}
+.cac-qty-num {
+    color: var(--cac-color-dark) !important;
+}
+
+/* ── Modal Add to Cart button ── */
+.cac-modal-add-btn {
+    background: var(--cac-color) !important;
+}
+.cac-modal-add-btn:hover {
+    background: var(--cac-color-dark) !important;
+}
+.cac-modal-add-btn:disabled {
+    background: #ccc !important;
+}
+
+/* ── Selected swatch ── */
+.cac-swatch.selected {
+    border-color: var(--cac-color) !important;
+    background:   var(--cac-color) !important;
+    color:        var(--cac-color-text) !important;
+}
+.cac-swatch:hover {
+    border-color: var(--cac-color) !important;
+}
+
+/* ============================================================
+   Mobile — smaller button (screens 767px and below)
+   ============================================================ */
+@media (max-width: 767px) {
+
+    .cac-btn {
+        padding:   6px 13px !important;
+        font-size: 14px !important;
+        gap:       4px !important;
+    }
+    .cac-btn svg {
+        width:  14px !important;
+        height: 14px !important;
+    }
+
+    .cac-qty-btn {
+        width:     28px !important;
+        height:    28px !important;
+        font-size: 15px !important;
+    }
+    .cac-qty-num {
+        font-size:  14px !important;
+        min-width:  22px !important;
+    }
+}
+	/* ============================================================
+   FIX — Remove red border on quantity buttons
+   Caused by WooCommerce reset.css targeting [type=button]
+   Add this to your existing CAC CSS snippet in WPCode
+   ============================================================ */
+ 
+.cac-qty-btn,
+.cac-qty-btn:hover,
+.cac-qty-btn:focus,
+.cac-qty-btn:active {
+    border: none !important;
+    outline: none !important;
+    box-shadow: none !important;
+    -webkit-appearance: none !important;
+    appearance: none !important;
+}
+/* ============================================================
+   FIX — Popup swatch & close button colors
+   Removes WooCommerce red, applies clean grey/black theme
+   Append to your existing CAC CSS snippet in WPCode
+   ============================================================ */
+
+/* ── Swatch default state ── */
+.cac-swatch {
+    border-color:     #d0d0d0 !important;
+    background:       #fff !important;
+    color:            #333 !important;
+    -webkit-appearance: none !important;
+    appearance:         none !important;
+}
+
+/* ── Swatch hover ── */
+.cac-swatch:hover {
+    border-color: #555 !important;
+    background:   #f5f5f5 !important;
+    color:        #111 !important;
+}
+
+/* ── Swatch selected (uses your brand green) ── */
+.cac-swatch.selected {
+    border-color: var(--cac-color, #8ec04d) !important;
+    background:   var(--cac-color, #8ec04d) !important;
+    color:        #fff !important;
+}
+
+/* ── Swatch out of stock ── */
+.cac-swatch.out-of-stock {
+    border-color:     #e0e0e0 !important;
+    background:       #fafafa !important;
+    color:            #bbb !important;
+    text-decoration:  line-through !important;
+}
+
+/* ── Modal close button ── */
+.cac-modal-close {
+    color:            #999 !important;
+    background:       transparent !important;
+    border:           none !important;
+    -webkit-appearance: none !important;
+    appearance:         none !important;
+}
+.cac-modal-close:hover {
+    color:      #222 !important;
+    background: #f0f0f0 !important;
+    border-radius: 50% !important;
+}
+</style>
+<?php }, 5 );
+
+
+/* ================================================================
+   2. SHORTCODE [cac_button]
+   Auto-detects product from loop context (global $product / $post)
+   ================================================================ */
+add_shortcode( 'cac_button', function ( $atts ) {
+
+    // Auto-detect product in Elementor loop context
+    global $product, $post;
+
+    // Attempt 1: global $product (set by WooCommerce loop)
+    $wc_product = ( $product instanceof WC_Product ) ? $product : null;
+
+    // Attempt 2: get from global $post
+    if ( ! $wc_product && isset( $post->ID ) ) {
+        $wc_product = wc_get_product( $post->ID );
+    }
+
+    if ( ! $wc_product ) return '';
+
+    $product_id   = $wc_product->get_id();
+    $product_type = $wc_product->get_type();
+    $is_variable  = ( $product_type === 'variable' );
+    $nonce        = wp_create_nonce( 'cac_' . $product_id );
+    $price_html   = $wc_product->get_price_html();
+
+    ob_start(); ?>
+    <div class="cac-wrap"
+         data-product-id="<?php echo esc_attr( $product_id ); ?>"
+         data-product-type="<?php echo esc_attr( $product_type ); ?>"
+         data-nonce="<?php echo esc_attr( $nonce ); ?>"
+         data-price="<?php echo esc_attr( strip_tags( $price_html ) ); ?>"
+         data-name="<?php echo esc_attr( $wc_product->get_name() ); ?>">
+
+        <button class="cac-btn" type="button">
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <path d="M6 1v10M1 6h10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+            </svg>
+            Add
+        </button>
+
+        <div class="cac-qty" role="group" aria-label="Quantity">
+            <button class="cac-qty-btn cac-minus" type="button" aria-label="Decrease">−</button>
+            <span class="cac-qty-num" aria-live="polite">1</span>
+            <button class="cac-qty-btn cac-plus" type="button" aria-label="Increase">+</button>
+        </div>
+
+    </div>
+    <?php
+    return ob_get_clean();
+} );
+
+
+/* ================================================================
+   3. AJAX — Simple product: add / update / remove
+   ================================================================ */
+add_action( 'wp_ajax_cac_simple',        'cac_ajax_simple' );
+add_action( 'wp_ajax_nopriv_cac_simple', 'cac_ajax_simple' );
+
+function cac_ajax_simple() {
+    $pid   = absint( $_POST['product_id'] ?? 0 );
+    $qty   = absint( $_POST['quantity']   ?? 1 );
+    $nonce = sanitize_text_field( $_POST['nonce'] ?? '' );
+
+    if ( ! wp_verify_nonce( $nonce, 'cac_' . $pid ) ) {
+        wp_send_json_error( [ 'msg' => 'Security error.' ] );
+    }
+
+    // Find existing cart key for this simple product
+    $cart_key = null;
+    foreach ( WC()->cart->get_cart() as $key => $item ) {
+        if ( (int)$item['product_id'] === $pid && empty( $item['variation_id'] ) ) {
+            $cart_key = $key;
+            break;
+        }
+    }
+
+    if ( $qty === 0 ) {
+        if ( $cart_key ) WC()->cart->remove_cart_item( $cart_key );
+    } elseif ( $cart_key ) {
+        WC()->cart->set_quantity( $cart_key, $qty );
+    } else {
+        WC()->cart->add_to_cart( $pid, $qty );
+    }
+
+    wp_send_json_success( [
+        'quantity'   => $qty,
+        'cart_count' => WC()->cart->get_cart_contents_count(),
+    ] );
+}
+
+
+/* ================================================================
+   4. AJAX — Variable product: get variations data for modal
+   ================================================================ */
+add_action( 'wp_ajax_cac_get_variations',        'cac_ajax_get_variations' );
+add_action( 'wp_ajax_nopriv_cac_get_variations', 'cac_ajax_get_variations' );
+
+function cac_ajax_get_variations() {
+    $pid   = absint( $_POST['product_id'] ?? 0 );
+    $nonce = sanitize_text_field( $_POST['nonce'] ?? '' );
+
+    if ( ! wp_verify_nonce( $nonce, 'cac_' . $pid ) ) {
+        wp_send_json_error( [ 'msg' => 'Security error.' ] );
+    }
+
+    $product = wc_get_product( $pid );
+    if ( ! $product || $product->get_type() !== 'variable' ) {
+        wp_send_json_error( [ 'msg' => 'Not a variable product.' ] );
+    }
+
+    // Build attributes map: label → [ values ]
+    $attributes = [];
+    foreach ( $product->get_variation_attributes() as $attr_name => $options ) {
+        $label = wc_attribute_label( $attr_name );
+        $attributes[] = [
+            'name'    => $attr_name,   // taxonomy or custom key
+            'label'   => $label,
+            'options' => array_values( array_filter( $options ) ),
+        ];
+    }
+
+    // Build variations map for stock/price lookup
+    $variations_data = [];
+    foreach ( $product->get_available_variations() as $var ) {
+        $variations_data[] = [
+            'variation_id'  => $var['variation_id'],
+            'attributes'    => $var['attributes'],   // e.g. { attribute_pa_size: "large" }
+            'price'         => $var['display_price'],
+            'price_html'    => wc_price( $var['display_price'] ), // pre-formatted, no entity issues
+            'in_stock'      => $var['is_in_stock'],
+        ];
+    }
+
+    wp_send_json_success( [
+        'product_id'  => $pid,
+        'name'        => $product->get_name(),
+        'price_html'  => $product->get_price_html(),
+        'attributes'  => $attributes,
+        'variations'  => $variations_data,
+        'nonce'       => wp_create_nonce( 'cac_var_' . $pid ),
+    ] );
+}
+
+
+/* ================================================================
+   5. AJAX — Variable product: add selected variation to cart
+   ================================================================ */
+add_action( 'wp_ajax_cac_add_variation',        'cac_ajax_add_variation' );
+add_action( 'wp_ajax_nopriv_cac_add_variation', 'cac_ajax_add_variation' );
+
+function cac_ajax_add_variation() {
+    $pid          = absint( $_POST['product_id']   ?? 0 );
+    $variation_id = absint( $_POST['variation_id'] ?? 0 );
+    $qty          = absint( $_POST['quantity']      ?? 1 );
+    $nonce        = sanitize_text_field( $_POST['nonce'] ?? '' );
+    $overwrite    = ! empty( $_POST['_overwrite'] ); // true = set qty, false = add fresh
+    $attributes   = (array)( $_POST['attributes']  ?? [] );
+
+    if ( ! wp_verify_nonce( $nonce, 'cac_var_' . $pid ) ) {
+        wp_send_json_error( [ 'msg' => 'Security error.' ] );
+    }
+
+    // Sanitize attribute values
+    $clean_attrs = [];
+    foreach ( $attributes as $k => $v ) {
+        $clean_attrs[ sanitize_text_field( $k ) ] = sanitize_text_field( $v );
+    }
+
+    if ( $overwrite ) {
+        // Find existing cart item for this variation and set quantity
+        $found_key = null;
+        foreach ( WC()->cart->get_cart() as $key => $item ) {
+            if ( (int) $item['variation_id'] === $variation_id ) {
+                $found_key = $key;
+                break;
+            }
+        }
+        if ( $found_key ) {
+            WC()->cart->set_quantity( $found_key, $qty );
+        } else {
+            WC()->cart->add_to_cart( $pid, $qty, $variation_id, $clean_attrs );
+        }
+    } else {
+        WC()->cart->add_to_cart( $pid, $qty, $variation_id, $clean_attrs );
+    }
+
+    wp_send_json_success( [
+        'cart_count' => WC()->cart->get_cart_contents_count(),
+    ] );
+}
+
+
+/* ================================================================
+   5b. AJAX — Variable product: remove variation from cart
+   ================================================================ */
+add_action( 'wp_ajax_cac_remove_variation',        'cac_ajax_remove_variation' );
+add_action( 'wp_ajax_nopriv_cac_remove_variation', 'cac_ajax_remove_variation' );
+
+function cac_ajax_remove_variation() {
+    $pid          = absint( $_POST['product_id']   ?? 0 );
+    $variation_id = absint( $_POST['variation_id'] ?? 0 );
+    $nonce        = sanitize_text_field( $_POST['nonce'] ?? '' );
+
+    // Accept both nonce types (initial add nonce or variation nonce)
+    $valid = wp_verify_nonce( $nonce, 'cac_' . $pid ) ||
+             wp_verify_nonce( $nonce, 'cac_var_' . $pid );
+
+    if ( ! $valid ) {
+        wp_send_json_error( [ 'msg' => 'Security error.' ] );
+    }
+
+    foreach ( WC()->cart->get_cart() as $key => $item ) {
+        if ( (int) $item['variation_id'] === $variation_id ) {
+            WC()->cart->remove_cart_item( $key );
+            break;
+        }
+    }
+
+    wp_send_json_success( [
+        'cart_count' => WC()->cart->get_cart_contents_count(),
+    ] );
+}
+
+
+/* ================================================================
+   6. JAVASCRIPT
+   ================================================================ */
+add_action( 'wp_footer', function () {
+    $popup_id = (int) CAC_POPUP_ELEMENTOR_ID;
+    ?>
+<div class="cac-toast" id="cac-toast" role="status" aria-live="polite"></div>
+
+<!-- Variation Modal (built-in, no Elementor popup needed for variations) -->
+<div class="cac-modal-overlay" id="cac-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="cac-modal-title">
+    <div class="cac-modal">
+        <button class="cac-modal-close" id="cac-modal-close" aria-label="Close">×</button>
+        <p class="cac-modal-product-name" id="cac-modal-title"></p>
+        <p class="cac-modal-price" id="cac-modal-price"></p>
+        <div id="cac-modal-attrs"></div>
+        <p class="cac-modal-error" id="cac-modal-error">Please select all options.</p>
+        <div class="cac-modal-footer">
+            <button class="cac-modal-add-btn" id="cac-modal-add-btn" disabled>Select options above</button>
+        </div>
+    </div>
+</div>
+
+<script id="cac-js">
+(function($){
+    'use strict';
+
+    var AJAX      = '<?php echo esc_js( admin_url('admin-ajax.php') ); ?>';
+    var POPUP_ID  = <?php echo (int) $popup_id; ?>;  // Elementor popup ID (optional)
+
+    /* ── State ── */
+    var modalState = {
+        productId:   null,
+        nonce:       null,
+        variations:  [],
+        attributes:  [],
+        selected:    {},   // { attr_name: value }
+        $triggerWrap: null
+    };
+
+    /* ── Toast ── */
+    function toast(msg) {
+        var $t = $('#cac-toast').text(msg).addClass('show');
+        clearTimeout($t.data('t'));
+        $t.data('t', setTimeout(function(){ $t.removeClass('show'); }, 2400));
+    }
+
+    /* ── AJAX helper ── */
+    function ajax(action, data) {
+        return $.post(AJAX, $.extend({ action: action }, data));
+    }
+
+    /* ─────────────────────────────────────────
+       SIMPLE PRODUCT LOGIC
+    ───────────────────────────────────────── */
+
+    /* Add / update simple product */
+    function simpleCartRequest($wrap, qty) {
+        var pid   = $wrap.data('product-id');
+        var nonce = $wrap.data('nonce');
+        return ajax('cac_simple', { product_id: pid, quantity: qty, nonce: nonce });
+    }
+
+    /* Click +Add (simple) */
+    $(document).on('click', '.cac-wrap[data-product-type="simple"] .cac-btn', function(e){
+        e.preventDefault();
+        var $wrap = $(this).closest('.cac-wrap');
+        $(this).addClass('loading');
+
+        simpleCartRequest($wrap, 1).then(function(res){
+            if (!res.success) { toast('Could not add item.'); return; }
+            $wrap.find('.cac-btn').removeClass('loading').hide();
+            $wrap.find('.cac-qty').addClass('active');
+            $wrap.find('.cac-qty-num').text(1);
+            $(document.body).trigger('wc_fragment_refresh');
+            toast('Added to cart ✓');
+        });
+    });
+
+    /* Minus button (simple) */
+    $(document).on('click', '.cac-wrap[data-product-type="simple"] .cac-minus', function(e){
+        e.preventDefault();
+        var $btn   = $(this).prop('disabled', true);
+        var $wrap  = $btn.closest('.cac-wrap');
+        var $num   = $wrap.find('.cac-qty-num');
+        var newQty = Math.max(0, parseInt($num.text(), 10) - 1);
+
+        simpleCartRequest($wrap, newQty).then(function(res){
+            if (!res.success) { $btn.prop('disabled', false); return; }
+            if (newQty === 0) {
+                $wrap.find('.cac-qty').removeClass('active');
+                $wrap.find('.cac-btn').show();
+                $num.text(1);
+                toast('Removed from cart');
+            } else {
+                $num.text(newQty);
+            }
+            $btn.prop('disabled', false);
+            $(document.body).trigger('wc_fragment_refresh');
+        });
+    });
+
+    /* Plus button (simple) */
+    $(document).on('click', '.cac-wrap[data-product-type="simple"] .cac-plus', function(e){
+        e.preventDefault();
+        var $btn   = $(this).prop('disabled', true);
+        var $wrap  = $btn.closest('.cac-wrap');
+        var $num   = $wrap.find('.cac-qty-num');
+        var newQty = parseInt($num.text(), 10) + 1;
+
+        simpleCartRequest($wrap, newQty).then(function(res){
+            if (res.success) $num.text(newQty);
+            $btn.prop('disabled', false);
+            $(document.body).trigger('wc_fragment_refresh');
+        });
+    });
+
+    /* ─────────────────────────────────────────
+       VARIABLE PRODUCT LOGIC
+    ───────────────────────────────────────── */
+
+    /* Click +Add (variable) → fetch variations → open modal */
+    $(document).on('click', '.cac-wrap[data-product-type="variable"] .cac-btn', function(e){
+        e.preventDefault();
+        var $wrap = $(this).closest('.cac-wrap');
+        $(this).addClass('loading');
+
+        ajax('cac_get_variations', {
+            product_id: $wrap.data('product-id'),
+            nonce:      $wrap.data('nonce')
+        }).then(function(res){
+            $wrap.find('.cac-btn').removeClass('loading');
+            if (!res.success) { toast('Could not load options.'); return; }
+
+            var d = res.data;
+            modalState.productId    = d.product_id;
+            modalState.nonce        = d.nonce;
+            modalState.variations   = d.variations;
+            modalState.attributes   = d.attributes;
+            modalState.selected     = {};
+            modalState.$triggerWrap = $wrap;
+
+            /* Build modal content */
+            $('#cac-modal-title').text(d.name);
+            $('#cac-modal-price').html(d.price_html);
+            $('#cac-modal-error').hide();
+            $('#cac-modal-add-btn').prop('disabled', true).text('Select options above');
+
+            var $attrs = $('#cac-modal-attrs').empty();
+
+            $.each(d.attributes, function(i, attr){
+                var $row   = $('<div class="cac-attr-row">');
+                var $label = $('<div class="cac-attr-label">').text(attr.label)
+                    .append(' <span class="cac-selected-val" data-attr="' + attr.name + '"></span>');
+                var $sw    = $('<div class="cac-swatches">');
+
+                $.each(attr.options, function(j, val){
+                    $('<button class="cac-swatch" type="button">')
+                        .text(val)
+                        .attr('data-attr', attr.name)
+                        .attr('data-val', val)
+                        .appendTo($sw);
+                });
+
+                $row.append($label, $sw).appendTo($attrs);
+            });
+
+            /* Open modal */
+            $('#cac-modal-overlay').addClass('active');
+            $('body').css('overflow', 'hidden');
+
+            /* Optional: also trigger Elementor popup if configured */
+            if (POPUP_ID > 0) {
+                $(document.body).trigger('elementor/popup/show', [POPUP_ID]);
+            }
+        });
+    });
+
+    /* Swatch click */
+    $(document).on('click', '.cac-swatch', function(){
+        var $sw   = $(this);
+        var attr  = $sw.data('attr');
+        var val   = $sw.data('val');
+
+        /* Deselect siblings, select this */
+        $sw.closest('.cac-swatches').find('.cac-swatch').removeClass('selected');
+        $sw.addClass('selected');
+
+        /* Update label */
+        $('.cac-attr-label .cac-selected-val[data-attr="' + attr + '"]').text(': ' + val);
+
+        modalState.selected[attr] = val;
+
+        /* Check if all attrs selected */
+        var allSelected = modalState.attributes.length > 0 &&
+            modalState.attributes.every(function(a){ return !!modalState.selected[a.name]; });
+
+        if (allSelected) {
+            /* Find matching variation */
+            var match = findVariation(modalState.selected, modalState.variations);
+            $('#cac-modal-error').hide();
+
+            if (match && match.in_stock) {
+                /* FIX Bug 1: use server-formatted price_html, not JS formatPrice() */
+                var priceLabel = match.price_html ? ' — ' + match.price_html : '';
+                $('#cac-modal-add-btn')
+                    .prop('disabled', false)
+                    .html('Add to Cart' + priceLabel);
+            } else {
+                $('#cac-modal-add-btn').prop('disabled', true).text('Out of Stock');
+            }
+        } else {
+            $('#cac-modal-add-btn').prop('disabled', true).text('Select options above');
+        }
+    });
+
+    /* Find variation from selected attributes */
+    function findVariation(selected, variations) {
+        return variations.find(function(v){
+            return Object.keys(v.attributes).every(function(key){
+                var attrVal = v.attributes[key];
+                /* Empty string means "any" in WooCommerce */
+                return attrVal === '' || attrVal === selected[key.replace('attribute_', '')];
+            });
+        }) || null;
+    }
+
+    /* ── FIX Bug 2: AJAX for variable product qty +/- ──
+       variationId + attrPayload are stored on $wrap.data() after first add,
+       so +/- buttons always know which variation to update. */
+
+    /* Modal Add to Cart */
+    $(document).on('click', '#cac-modal-add-btn', function(){
+        var $btn  = $(this).addClass('loading').text('Adding…');
+        var match = findVariation(modalState.selected, modalState.variations);
+        if (!match) { $('#cac-modal-error').show(); $btn.removeClass('loading'); return; }
+
+        /* Build attributes payload with "attribute_" prefix */
+        var attrPayload = {};
+        $.each(modalState.selected, function(k, v){
+            attrPayload['attribute_' + k] = v;
+        });
+
+        ajax('cac_add_variation', {
+            product_id:   modalState.productId,
+            variation_id: match.variation_id,
+            quantity:     1,
+            nonce:        modalState.nonce,
+            attributes:   attrPayload
+        }).then(function(res){
+            $btn.removeClass('loading');
+            if (!res.success) { toast('Could not add. Try again.'); return; }
+
+            /* FIX Bug 2: store variation_id + attributes on the wrap element
+               so qty +/- buttons can reference them later */
+            if (modalState.$triggerWrap) {
+                var $wrap = modalState.$triggerWrap;
+                $wrap.data('variation-id',    match.variation_id);
+                $wrap.data('variation-attrs', attrPayload);
+                $wrap.data('variation-nonce', modalState.nonce);
+                $wrap.find('.cac-btn').hide();
+                $wrap.find('.cac-qty').addClass('active');
+                $wrap.find('.cac-qty-num').text(1);
+            }
+
+            closeModal();
+            $(document.body).trigger('wc_fragment_refresh');
+            toast('Added to cart ✓');
+        });
+    });
+
+    /* ── Minus button (variable) ── */
+    $(document).on('click', '.cac-wrap[data-product-type="variable"] .cac-minus', function(e){
+        e.preventDefault();
+        var $btn   = $(this).prop('disabled', true);
+        var $wrap  = $btn.closest('.cac-wrap');
+        var $num   = $wrap.find('.cac-qty-num');
+        var newQty = Math.max(0, parseInt($num.text(), 10) - 1);
+
+        var pid          = $wrap.data('product-id');
+        var variationId  = $wrap.data('variation-id');
+        var attrPayload  = $wrap.data('variation-attrs');
+        var nonce        = $wrap.data('variation-nonce') || $wrap.data('nonce');
+
+        if (newQty === 0) {
+            ajax('cac_remove_variation', {
+                product_id:   pid,
+                variation_id: variationId,
+                nonce:        nonce
+            }).then(function(res){
+                $wrap.find('.cac-qty').removeClass('active');
+                $wrap.find('.cac-btn').show();
+                /* Clear stored variation so button opens modal fresh next time */
+                $wrap.removeData('variation-id').removeData('variation-attrs').removeData('variation-nonce');
+                $num.text(1);
+                $btn.prop('disabled', false);
+                $(document.body).trigger('wc_fragment_refresh');
+                toast('Removed from cart');
+            });
+        } else {
+            ajax('cac_add_variation', {
+                product_id:   pid,
+                variation_id: variationId,
+                quantity:     newQty,
+                nonce:        nonce,
+                attributes:   attrPayload,
+                _overwrite:   1
+            }).then(function(res){
+                if (res.success) $num.text(newQty);
+                $btn.prop('disabled', false);
+                $(document.body).trigger('wc_fragment_refresh');
+            });
+        }
+    });
+
+    /* ── Plus button (variable) ── */
+    $(document).on('click', '.cac-wrap[data-product-type="variable"] .cac-plus', function(e){
+        e.preventDefault();
+        var $btn   = $(this).prop('disabled', true);
+        var $wrap  = $btn.closest('.cac-wrap');
+        var $num   = $wrap.find('.cac-qty-num');
+        var newQty = parseInt($num.text(), 10) + 1;
+
+        var pid         = $wrap.data('product-id');
+        var variationId = $wrap.data('variation-id');
+        var attrPayload = $wrap.data('variation-attrs');
+        var nonce       = $wrap.data('variation-nonce') || $wrap.data('nonce');
+
+        ajax('cac_add_variation', {
+            product_id:   pid,
+            variation_id: variationId,
+            quantity:     newQty,
+            nonce:        nonce,
+            attributes:   attrPayload,
+            _overwrite:   1
+        }).then(function(res){
+            if (res.success) $num.text(newQty);
+            $btn.prop('disabled', false);
+            $(document.body).trigger('wc_fragment_refresh');
+        });
+    });
+
+    /* Close modal */
+    function closeModal() {
+        $('#cac-modal-overlay').removeClass('active');
+        $('body').css('overflow', '');
+    }
+    $(document).on('click', '#cac-modal-close, #cac-modal-overlay', function(e){
+        if (e.target === this) closeModal();
+    });
+    $(document).on('keydown', function(e){
+        if (e.key === 'Escape') closeModal();
+    });
+
+})(jQuery);
+</script>
+<?php }, 20 );

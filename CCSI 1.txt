@@ -1,0 +1,912 @@
+/**
+ * Plugin Name: Custom WooCommerce Cart Shortcodes v4.8
+ *
+ * SHORTCODES:
+ * [custom_cart]            – Cart items list
+ * [cart_order_summary]     – Item count badge
+ * [cart_total]             – Unified box: Subtotal + Discount + Shipping (Text) + Total
+ * [cart_checkout_btn]      – Proceed to Checkout button
+ * [cart_continue_btn]      – Continue Shopping button
+ * [cart_free_shipping_bar] – Dynamic progress bar for free shipping
+ *
+ * Works in: Elementor off-canvas, cart page, checkout page, any Elementor template.
+ * Syncs with: CAC add-to-cart snippet, CAC restore snippet, SCF sticky footer, and Elementor Checkout.
+ *
+ * v4.8 sync fixes:
+ * Fix 1 — Off-canvas showed N-1 items after add:
+ * Replaced fixed-delay click listener with $.post interception so refreshCart()
+ * fires AFTER CAC's add/update AJAX call completes, not on click.
+ * Fix 2 — Product-loop selectors not reset after off-canvas removal:
+ * After rcc_remove_item succeeds, calls cac_get_cart_state and passes the
+ * result to window._cacRestoreCartState (exposed by CAC v4 snippet) so all
+ * loop buttons reset to "+Add" for products no longer in the cart.
+ */
+
+if ( ! defined( 'ABSPATH' ) ) exit;
+
+function rcc_mark_used() {
+    if ( ! defined('RCC_USED') ) define('RCC_USED', true);
+}
+
+/* ============================================================
+   HELPER: Fetch Dynamic Free Shipping Threshold
+   ============================================================ */
+function rcc_get_dynamic_fs_threshold() {
+    if ( ! class_exists( 'WC_Shipping_Zones' ) ) return 0;
+    $threshold = 0;
+    $zones = WC_Shipping_Zones::get_zones();
+    $zones[] = array( 'zone_id' => 0 );
+    foreach ( $zones as $zone_data ) {
+        $zone = new WC_Shipping_Zone( $zone_data['zone_id'] );
+        $methods = $zone->get_shipping_methods();
+        foreach ( $methods as $method ) {
+            if ( $method->id === 'free_shipping' && in_array( $method->requires, array( 'min_amount', 'either', 'both' ) ) ) {
+                $min_amount = (float) $method->min_amount;
+                if ( $min_amount > 0 && ( $threshold === 0 || $min_amount < $threshold ) ) {
+                    $threshold = $min_amount;
+                }
+            }
+        }
+    }
+    return $threshold;
+}
+
+/* ============================================================
+   HELPER: Clean Shipping HTML (Text Only, No Radio Buttons)
+   ============================================================ */
+function rcc_get_shipping_html() {
+    if ( ! function_exists( 'WC' ) || ! WC()->cart || ! WC()->cart->needs_shipping() ) return '';
+    $packages = WC()->cart->get_shipping_packages();
+    
+    if ( WC()->cart->show_shipping() ) {
+        WC()->shipping()->calculate_shipping( $packages );
+        $calculated = WC()->shipping()->get_packages();
+        foreach ( $packages as $i => $package ) {
+            $packages[$i]['rates'] = isset( $calculated[$i]['rates'] ) ?
+            $calculated[$i]['rates'] : array();
+        }
+    }
+
+    ob_start();
+    foreach ( $packages as $i => $package ) {
+        $chosen_method = isset( WC()->session->chosen_shipping_methods[ $i ] ) ?
+        WC()->session->chosen_shipping_methods[ $i ] : '';
+        $rates = isset( $package['rates'] ) ? $package['rates'] : array();
+        if ( ! empty( $rates ) ) {
+            // Find the active method, fallback to the first available if none chosen
+            $active_method = null;
+            foreach ( $rates as $method ) {
+                if ( $method->id === $chosen_method ) {
+                    $active_method = $method;
+                    break;
+                }
+            }
+            if ( ! $active_method ) {
+                $active_method = reset( $rates );
+            }
+            
+            if ( $active_method ) { ?>
+                <div class="rcc-totals-row">
+                    <span>Shipping: <?php echo wp_kses_post( $active_method->get_label() );
+                    ?></span>
+                    <span class="rcc-total-val" style="color:var(--rcc-text);">
+                        <?php echo $active_method->cost > 0 ?
+                        wc_price( $active_method->cost + $active_method->get_shipping_tax() ) : 'Free'; ?>
+                    </span>
+                </div>
+            <?php }
+        } elseif ( ! WC()->customer->has_calculated_shipping() ) { ?>
+            <div class="rcc-totals-row">
+                <span>Shipping</span>
+                <span style="font-size:.875rem; color:var(--rcc-muted);">Calculated at checkout</span>
+            </div>
+        <?php } else { ?>
+            <div class="rcc-totals-row">
+                <span>Shipping</span>
+                <span style="color:#d93025; font-size:.875rem;">No options found</span>
+            </div>
+        <?php }
+    }
+    return ob_get_clean();
+}
+
+/* ============================================================
+   HELPER: All cart totals
+   ============================================================ */
+function rcc_cart_totals_data() {
+    $cart = WC()->cart;
+    $regular_total = 0;
+    $sale_total    = 0;
+    
+    foreach ( $cart->get_cart() as $item ) {
+        $product        = $item['data'];
+        $qty            = $item['quantity'];
+        $regular_total += (float) $product->get_regular_price() * $qty;
+        $sale_total    += (float) $product->get_price() * $qty;
+    }
+
+    $coupon_discount = (float) $cart->get_discount_total();
+    $sale_discount   = max( 0, $regular_total - $sale_total );
+    $total_discount  = $sale_discount + $coupon_discount;
+    $cart_tax        = (float) $cart->get_cart_contents_tax() + (float) $cart->get_shipping_tax();
+    $shipping_cost   = (float) $cart->get_shipping_total();
+    $cart_total      = $sale_total - $coupon_discount + $cart_tax + $shipping_cost;
+    $sym         = html_entity_decode( get_woocommerce_currency_symbol(), ENT_QUOTES, 'UTF-8' );
+    $total_plain = $sym .
+    number_format( $cart_total, wc_get_price_decimals(), wc_get_price_decimal_separator(), wc_get_price_thousand_separator() );
+
+    return [
+        'subtotal'      => wc_price( $regular_total ),
+        'subtotal_raw'  => $sale_total, 
+        'fs_threshold'  => rcc_get_dynamic_fs_threshold(),
+        'discount'      => $total_discount > 0 ?
+        wc_price( $total_discount ) : '',
+        'shipping_html' => rcc_get_shipping_html(),
+        'total'         => wc_price( $cart_total ),
+        'total_plain'   => $total_plain,
+        'count'         => (int) $cart->get_cart_contents_count(),
+        'discount_raw'  => round( $total_discount, wc_get_price_decimals() ),
+        'total_raw'     => round( $cart_total, wc_get_price_decimals() ),
+        'nonce'         => wp_create_nonce( 'rcc_update_cart' ),
+        'refresh_nonce' => wp_create_nonce( 'rcc_refresh' ),
+    ];
+}
+
+/* ============================================================
+   HELPER: Build cart items HTML
+   ============================================================ */
+function rcc_build_cart_items_html() {
+    $cart  = WC()->cart;
+    $items = $cart->get_cart();
+    if ( empty( $items ) ) return '';
+    $nonce = wp_create_nonce( 'rcc_update_cart' );
+    ob_start();
+    foreach ( $items as $cart_item_key => $cart_item ) {
+        $product    = $cart_item['data'];
+        $qty        = $cart_item['quantity'];
+        $line_total = wc_price( (float) $product->get_price() * $qty );
+        $img        = $product->get_image( 'thumbnail' );
+        $name       = $product->get_name();
+        $permalink  = $product->get_permalink();
+        $max_qty    = $product->get_max_purchase_quantity();
+        $max_attr   = ( $max_qty > 0 ) ? 'max="' . esc_attr( $max_qty ) . '"' : '';
+
+        // Dynamic minus icon logic
+        $is_one      = ( $qty == 1 );
+        $minus_class = $is_one ? 'rcc-qty-btn rcc-minus rcc-trash' : 'rcc-qty-btn rcc-minus';
+        $minus_icon  = $is_one ? '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6M10 11v6M14 11v6M9 6V4h6v2"/></svg>' : '&#8722;';
+    ?>
+    <li class="rcc-item" data-key="<?php echo esc_attr( $cart_item_key ); ?>">
+        <a href="<?php echo esc_url( $permalink ); ?>" class="rcc-img-wrap"><?php echo $img;
+        ?></a>
+        <div class="rcc-info">
+            <a href="<?php echo esc_url( $permalink ); ?>" class="rcc-title"><?php echo esc_html( $name );
+            ?></a>
+            <div class="rcc-qty-row">
+                <div class="rcc-qty-stepper">
+                    <button class="<?php echo esc_attr( $minus_class ); ?>" type="button" data-key="<?php echo esc_attr( $cart_item_key ); ?>" aria-label="Decrease quantity"><?php echo $minus_icon; ?></button>
+                    <span class="rcc-qty-display"><?php echo esc_html( $qty );
+                    ?></span>
+                    <input type="hidden" class="rcc-qty-input" value="<?php echo esc_attr( $qty ); ?>" min="1" <?php echo $max_attr;
+                    ?> data-key="<?php echo esc_attr( $cart_item_key ); ?>" data-price="<?php echo esc_attr( $product->get_price() ); ?>"/>
+                    <button class="rcc-qty-btn rcc-plus" type="button" data-key="<?php echo esc_attr( $cart_item_key ); ?>" aria-label="Increase quantity">&#43;</button>
+                </div>
+                <span class="rcc-line-total" data-line-key="<?php echo esc_attr( $cart_item_key ); ?>"><?php echo $line_total;
+                ?></span>
+            </div>
+            <button class="rcc-remove" type="button" data-key="<?php echo esc_attr( $cart_item_key ); ?>" data-nonce="<?php echo esc_attr( $nonce ); ?>" aria-label="Remove item">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                    <polyline points="3 6 5 6 21 6"/>
+                    <path d="M19 6l-1 14H6L5 6M10 11v6M14 11v6M9 6V4h6v2"/>
+                </svg>
+                Remove
+            </button>
+        </div>
+    </li>
+    <?php }
+    return ob_get_clean();
+}
+
+/* ============================================================
+   AJAX Endpoints
+   ============================================================ */
+add_action( 'wp_ajax_rcc_get_cart_html',        'rcc_ajax_get_cart_html' );
+add_action( 'wp_ajax_nopriv_rcc_get_cart_html', 'rcc_ajax_get_cart_html' );
+function rcc_ajax_get_cart_html() {
+    if ( ! wp_verify_nonce( sanitize_text_field( $_POST['nonce'] ?? '' ), 'rcc_refresh' ) ) {
+        wp_send_json_error( [ 'code' => 403, 'message' => 'Invalid nonce' ] );
+        return;
+    }
+    WC()->cart->calculate_totals();
+    wp_send_json_success( array_merge( rcc_cart_totals_data(), [
+        'html'  => rcc_build_cart_items_html(),
+        'empty' => WC()->cart->is_empty(),
+    ] ) );
+}
+
+add_action( 'wp_ajax_rcc_update_qty',        'rcc_ajax_update_qty' );
+add_action( 'wp_ajax_nopriv_rcc_update_qty', 'rcc_ajax_update_qty' );
+function rcc_ajax_update_qty() {
+    if ( ! wp_verify_nonce( sanitize_text_field( $_POST['nonce'] ?? '' ), 'rcc_update_cart' ) ) {
+        wp_send_json_error( [ 'code' => 403, 'message' => 'Invalid nonce' ] );
+        return;
+    }
+    $key = sanitize_text_field( $_POST['cart_key'] ?? '' );
+    $qty = absint( $_POST['qty'] ?? 1 );
+    if ( $key && WC()->cart ) {
+        WC()->cart->set_quantity( $key, $qty, true );
+        WC()->cart->calculate_totals();
+        wp_send_json_success( rcc_cart_totals_data() );
+    }
+    wp_send_json_error( 'Update failed' );
+}
+
+add_action( 'wp_ajax_rcc_remove_item',        'rcc_ajax_remove_item' );
+add_action( 'wp_ajax_nopriv_rcc_remove_item', 'rcc_ajax_remove_item' );
+function rcc_ajax_remove_item() {
+    if ( ! wp_verify_nonce( sanitize_text_field( $_POST['nonce'] ?? '' ), 'rcc_update_cart' ) ) {
+        wp_send_json_error( [ 'code' => 403, 'message' => 'Invalid nonce' ] );
+        return;
+    }
+    $key = sanitize_text_field( $_POST['cart_key'] ?? '' );
+    if ( $key && WC()->cart ) {
+        WC()->cart->remove_cart_item( $key );
+        WC()->cart->calculate_totals();
+        wp_send_json_success( array_merge( rcc_cart_totals_data(), [
+            'html'  => rcc_build_cart_items_html(),
+            'empty' => WC()->cart->is_empty(),
+        ] ) );
+    }
+    wp_send_json_error( 'Remove failed' );
+}
+
+/* ============================================================
+   SHORTCODES
+   ============================================================ */
+add_shortcode( 'custom_cart', 'rcc_render_custom_cart' );
+function rcc_render_custom_cart() {
+    if ( ! function_exists( 'WC' ) ) return '';
+    rcc_mark_used();
+    $cart          = WC()->cart;
+    $empty         = $cart->is_empty();
+    $update_nonce  = wp_create_nonce( 'rcc_update_cart' );
+    $refresh_nonce = wp_create_nonce( 'rcc_refresh' );
+    $context       = is_cart() ? 'page' : 'offcanvas';
+    
+    ob_start();
+    ?>
+    <div class="rcc-cart-wrap" data-nonce="<?php echo esc_attr( $update_nonce ); ?>" data-refresh-nonce="<?php echo esc_attr( $refresh_nonce ); ?>" data-context="<?php echo esc_attr( $context ); ?>">
+        <?php if ( $empty ) { ?>
+        <div class="rcc-empty">
+            <span class="rcc-empty-icon">&#128722;</span>
+            <p>Your cart is empty.</p>
+            <a href="<?php echo esc_url( wc_get_page_permalink('shop') ); ?>" class="rcc-btn-shop">Continue Shopping</a>
+        </div>
+        <?php } else { ?>
+        <ul class="rcc-items">
+            <?php echo rcc_build_cart_items_html();
+            ?>
+        </ul>
+        <?php }
+        ?>
+    </div>
+    <?php return ob_get_clean();
+}
+
+add_shortcode( 'cart_order_summary', 'rcc_render_order_summary' );
+function rcc_render_order_summary() {
+    if ( ! function_exists( 'WC' ) ) return '';
+    rcc_mark_used();
+    $count = (int) WC()->cart->get_cart_contents_count();
+    $label = $count === 1 ? '1 item in cart' : $count . ' items in cart';
+    ob_start();
+    ?>
+    <div class="rcc-summary-wrap">
+        <span class="rcc-summary-badge"><span class="rcc-summary-count"><?php echo esc_html( $count );
+        ?></span></span>
+        <span class="rcc-summary-label"><?php echo esc_html( $label );
+        ?></span>
+    </div>
+    <?php return ob_get_clean();
+}
+
+/* Unified [cart_total] - Contains Subtotal, Discount, Shipping (Text), and Total */
+add_shortcode( 'cart_total', 'rcc_render_cart_total' );
+function rcc_render_cart_total() {
+    if ( ! function_exists( 'WC' ) ) return '';
+    rcc_mark_used();
+    $data          = rcc_cart_totals_data();
+    $show_discount = $data['discount_raw'] > 0;
+    
+    // Check if empty and apply inline display style
+    $is_empty = ( ! WC()->cart || WC()->cart->is_empty() );
+    $style    = $is_empty ? 'display: none;' : '';
+    
+    ob_start();
+    ?>
+    <div class="rcc-totals-wrap" style="<?php echo $style; ?>">
+        <div class="rcc-totals-title">Cart Totals</div>
+        
+        <div class="rcc-totals-row">
+            <span>Subtotal</span>
+            <span class="rcc-subtotal-val"><?php echo $data['subtotal'];
+            ?></span>
+        </div>
+        
+        <div class="rcc-discount-row rcc-totals-row" style="<?php echo $show_discount ? '' : 'display:none'; ?>">
+            <span>Discount <span class="rcc-discount-badge">You save!</span></span>
+            <span class="rcc-discount-val rcc-saving"><?php echo $data['discount'];
+            ?></span>
+        </div>
+        
+        <div class="rcc-shipping-inner">
+            <?php echo $data['shipping_html'];
+            ?>
+        </div>
+
+        <hr class="rcc-totals-divider">
+        
+        <div class="rcc-totals-row rcc-totals-grand">
+            <span>Total</span>
+            <span class="rcc-total-val"><?php echo $data['total'];
+            ?></span>
+        </div>
+    </div>
+    <?php return ob_get_clean();
+}
+
+add_shortcode( 'cart_checkout_btn', function($atts) {
+    if ( ! function_exists( 'WC' ) ) return '';
+    rcc_mark_used();
+    $is_empty = ( ! WC()->cart || WC()->cart->is_empty() );
+    $style    = $is_empty ? 'display: none;' : '';
+    $atts = shortcode_atts( [ 'label' => 'Proceed to Checkout &#8594;' ], $atts );
+    return '<a href="' . esc_url( wc_get_checkout_url() ) . '" class="rcc-btn-checkout" style="' . $style . '">' . wp_kses_post( $atts['label'] ) . '</a>';
+});
+
+add_shortcode( 'cart_continue_btn', function($atts) {
+    if ( ! function_exists( 'WC' ) ) return '';
+    rcc_mark_used();
+    $is_empty = ( ! WC()->cart || WC()->cart->is_empty() );
+    $style    = $is_empty ? 'display: none;' : '';
+    $atts = shortcode_atts( [ 'label' => '&#8592; Continue Shopping', 'url' => '' ], $atts );
+    $url  = $atts['url'] ? $atts['url'] : wc_get_page_permalink( 'shop' );
+    return '<a href="' . esc_url( $url ) . '" class="rcc-btn-continue" style="' . $style . '">' . wp_kses_post( $atts['label'] ) . '</a>';
+});
+
+add_shortcode( 'cart_free_shipping_bar', 'rcc_render_fs_bar' );
+function rcc_render_fs_bar( $atts ) {
+    if ( ! function_exists( 'WC' ) ) return '';
+    rcc_mark_used();
+
+    $cart = WC()->cart;
+    // Don't render if the cart is empty (Requirement 2)
+    if ( ! $cart || $cart->is_empty() ) return '';
+    
+    $atts = shortcode_atts( [ 'threshold' => '' ], $atts );
+    $is_hardcoded = $atts['threshold'] !== '';
+    $threshold = $is_hardcoded ?
+    (float) $atts['threshold'] : rcc_get_dynamic_fs_threshold();
+
+    if ( $threshold <= 0 && !$is_hardcoded ) return '';
+
+    $subtotal = 0;
+    foreach ( $cart->get_cart() as $item ) {
+        $subtotal += (float) $item['data']->get_price() * $item['quantity'];
+    }
+
+    $remaining = max( 0, $threshold - $subtotal );
+    $percent   = $threshold > 0 ? min( 100, ( $subtotal / $threshold ) * 100 ) : 100;
+    $sym       = html_entity_decode( get_woocommerce_currency_symbol(), ENT_QUOTES, 'UTF-8' );
+    $hardcoded_attr = $is_hardcoded ? 'data-hardcoded="true"' : '';
+    ob_start(); ?>
+    <div class="rcc-fs-wrap" data-threshold="<?php echo esc_attr($threshold); ?>" <?php echo $hardcoded_attr;
+    ?>>
+        <div class="rcc-fs-msg">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align: text-bottom; margin-right: 6px; color: var(--rcc-accent);"><rect x="1" y="3" width="15" height="13"></rect><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"></polygon><circle cx="5.5" cy="18.5" r="2.5"></circle><circle cx="18.5" cy="18.5" r="2.5"></circle></svg>
+            <?php if ( $remaining > 0 ) { ?>
+                Add <span class="rcc-fs-amount"><?php echo $sym .
+                number_format($remaining, wc_get_price_decimals(), wc_get_price_decimal_separator(), wc_get_price_thousand_separator()); ?></span> more for <strong>Free Shipping!</strong>
+            <?php } else { ?>
+                <strong>Congratulations!</strong> You get free shipping.
+            <?php } ?>
+        </div>
+        <div class="rcc-fs-bar-bg">
+            <div class="rcc-fs-bar-fill" style="width: <?php echo esc_attr($percent); ?>%;"></div>
+        </div>
+    </div>
+    <?php return ob_get_clean();
+}
+
+/* ============================================================
+   FOOTER: CSS + JS
+   ============================================================ */
+add_action( 'wp_footer', 'rcc_output_footer_assets', 5 );
+function rcc_output_footer_assets() {
+    if ( ! defined('RCC_USED') ) return;
+    $shop_url = esc_js( wc_get_page_permalink('shop') );
+    $ajax_url = esc_js( admin_url('admin-ajax.php') );
+    $currency = get_woocommerce_currency_symbol();
+    $decimals = (int) wc_get_price_decimals();
+    ?>
+<style id="rcc-styles">
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,300;0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700&display=swap');
+:root{--rcc-bg:#faf9f7;--rcc-surface:#fff;--rcc-border:#e2ddd8;--rcc-accent:#c8583a;--rcc-accent-h:#ad4630;--rcc-text:#1a1714;--rcc-muted:#7a746e;--rcc-green:#2d7a4f;--rcc-radius:12px;--rcc-shadow:0 1px 12px rgba(0,0,0,.06);--rcc-font:'DM Sans',sans-serif}
+.rcc-cart-wrap{font-family:var(--rcc-font);color:var(--rcc-text);width:100%;box-sizing:border-box}
+.rcc-empty{text-align:center;padding:48px 20px;background:var(--rcc-surface);border-radius:var(--rcc-radius);border:1.5px dashed var(--rcc-border)}
+.rcc-empty-icon{font-size:2.8rem;display:block;margin-bottom:10px}
+.rcc-empty p{color:var(--rcc-muted);margin:0 0 18px;font-size:.92rem}
+.rcc-items{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}
+.rcc-item{display:flex;gap:14px;background:var(--rcc-surface);border:1px solid var(--rcc-border);border-radius:var(--rcc-radius);padding:14px;box-shadow:var(--rcc-shadow);transition:opacity .25s ease,transform .25s ease;position:relative;overflow:hidden}
+.rcc-item.rcc-removing{opacity:0;transform:translateX(28px)}
+.rcc-img-wrap{flex-shrink:0;width:76px;height:76px;border-radius:9px;overflow:hidden;border:1px solid var(--rcc-border);background:var(--rcc-bg);display:flex;align-items:center;justify-content:center}
+.rcc-img-wrap img{width:100%;height:100%;object-fit:cover;display:block}
+.rcc-info{flex:1;display:flex;flex-direction:column;gap:7px;min-width:0}
+.rcc-title{font-weight:600;font-size:.875rem;color:var(--rcc-text);text-decoration:none;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.rcc-title:hover{color:var(--rcc-accent)}
+.rcc-qty-row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.rcc-qty-stepper{display:inline-flex;align-items:stretch;border:2px solid var(--rcc-border);border-radius:50px;height:40px;overflow:hidden;transition:border-color .15s;-webkit-tap-highlight-color:transparent}
+.rcc-qty-stepper:focus-within,.rcc-qty-stepper:hover{border-color:var(--rcc-accent)}
+.rcc-qty-btn{background:transparent;border:none;min-width:40px;height:100%;font-size:1.2rem;line-height:1;cursor:pointer;color:var(--rcc-text);font-family:var(--rcc-font);display:flex;align-items:center;justify-content:center;transition:background .12s,color .12s;flex-shrink:0;padding:0;-webkit-user-select:none;user-select:none;touch-action:manipulation;-webkit-tap-highlight-color:transparent;border-radius:0}
+.rcc-qty-btn:hover,.rcc-qty-btn:active,.rcc-qty-btn:focus{background:#fdf1ee !important;color:var(--rcc-accent) !important;outline:none !important}
+.rcc-qty-btn.rcc-trash:hover,.rcc-qty-btn.rcc-trash:active,.rcc-qty-btn.rcc-trash:focus{background:#fce8e6 !important;color:#d93025 !important;outline:none !important}
+.rcc-qty-display{min-width:32px;text-align:center;font-size:.9rem;font-weight:700;color:var(--rcc-text);border-left:1.5px solid var(--rcc-border);border-right:1.5px solid var(--rcc-border);height:40px;display:flex;align-items:center;justify-content:center;padding:0 6px;-webkit-user-select:none;user-select:none}
+.rcc-line-total{font-weight:700;font-size:.9rem;color:var(--rcc-accent);white-space:nowrap;text-align:right}
+.rcc-remove{display:inline-flex;align-items:center;gap:4px;background:none!important;border:none;color:var(--rcc-muted);font-size:.76rem;font-family:var(--rcc-font);cursor:pointer;padding:8px 0;transition:color .15s;width:fit-content;touch-action:manipulation;-webkit-tap-highlight-color:transparent;min-height:36px;-webkit-user-select:none;user-select:none}
+.rcc-remove:hover,.rcc-remove:active{color:#d93025;background:transparent!important}
+.rcc-summary-wrap{display:flex;align-items:center;gap:10px;font-family:var(--rcc-font);background:var(--rcc-surface);border:1.5px solid var(--rcc-border);border-radius:50px;padding:8px 18px 8px 10px;box-shadow:var(--rcc-shadow);font-size:.875rem;width:100%;box-sizing:border-box}
+.rcc-summary-badge{background:var(--rcc-accent);color:#fff;border-radius:50%;width:28px;height:28px;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:.8rem;flex-shrink:0}
+.rcc-summary-label{color:var(--rcc-muted);font-weight:500}
+.rcc-totals-wrap{font-family:var(--rcc-font);background:var(--rcc-surface);border:1px solid var(--rcc-border);border-radius:var(--rcc-radius);padding:16px 18px;box-shadow:var(--rcc-shadow);width:100%;box-sizing:border-box;margin-bottom:15px}
+.rcc-totals-title{font-size:.68rem;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--rcc-muted);margin-bottom:10px}
+.rcc-totals-row{display:flex;justify-content:space-between;align-items:center;font-size:.875rem;color:var(--rcc-muted);padding:4px 0}
+.rcc-totals-divider{border:none;border-top:1px solid var(--rcc-border);margin:10px 0}
+.rcc-totals-grand{font-size:1rem;font-weight:700;color:var(--rcc-text)}
+.rcc-total-val{color:var(--rcc-accent);font-weight:700}
+.rcc-saving{color:var(--rcc-green)!important;font-weight:700}
+.rcc-saving::before{content:'- '}
+.rcc-discount-badge{display:inline-block;background:#eaf6ef;color:var(--rcc-green);font-size:.62rem;font-weight:700;letter-spacing:.06em;text-transform:uppercase;border-radius:50px;padding:2px 7px;margin-left:6px;vertical-align:middle}
+.rcc-btn-checkout{display:block;width:100%;padding:13px;border-radius:50px;text-align:center;font-family:var(--rcc-font);font-weight:700;font-size:.9rem;cursor:pointer;text-decoration:none!important;background:var(--rcc-accent);color:#fff!important;border:none;letter-spacing:.02em;transition:background .2s,transform .18s;box-sizing:border-box}
+.rcc-btn-checkout:hover{background:var(--rcc-accent-h);transform:translateY(-1px)}
+.rcc-btn-continue{display:block;width:100%;padding:11px;border-radius:50px;text-align:center;font-family:var(--rcc-font);font-weight:500;font-size:.84rem;cursor:pointer;text-decoration:none!important;background:transparent;color:var(--rcc-muted)!important;border:1.5px solid var(--rcc-border);transition:border-color .18s,color .18s;box-sizing:border-box}
+.rcc-btn-continue:hover{border-color:var(--rcc-accent);color:var(--rcc-accent)!important}
+.rcc-btn-shop{display:inline-block;padding:11px 26px;border-radius:50px;background:var(--rcc-accent);color:#fff!important;text-decoration:none!important;font-family:var(--rcc-font);font-weight:600;font-size:.88rem;transition:background .2s}
+.rcc-btn-shop:hover{background:var(--rcc-accent-h)}
+.rcc-fs-wrap{font-family:var(--rcc-font);background:var(--rcc-surface);border:1px solid var(--rcc-border);border-radius:var(--rcc-radius);padding:14px 18px;box-shadow:var(--rcc-shadow);width:100%;box-sizing:border-box;margin-bottom:15px}
+.rcc-fs-msg{font-size:.875rem;color:var(--rcc-text);margin-bottom:10px;text-align:center}
+.rcc-fs-amount{font-weight:700;color:var(--rcc-accent)}
+.rcc-fs-bar-bg{background:#e9e6e1;height:8px;border-radius:50px;overflow:hidden;width:100%}
+.rcc-fs-bar-fill{background:var(--rcc-green);height:100%;border-radius:50px;transition:width .4s cubic-bezier(0.4, 0, 0.2, 1)}
+
+@media(max-width:767px){
+    .rcc-qty-btn{min-width:44px;height:100%;font-size:1.3rem}
+    .rcc-qty-display{height:44px}
+    .rcc-qty-stepper{height:44px}
+    .rcc-item{padding:12px}
+}
+</style>
+
+<script id="rcc-js">
+(function(){
+'use strict';
+var AJAX_URL = '<?php echo $ajax_url; ?>';
+var SHOP_URL = '<?php echo $shop_url; ?>';
+
+var _cs = document.createElement('span');
+_cs.innerHTML = '<?php echo $currency; ?>';
+var SYM = _cs.textContent || _cs.innerText || '';
+function fmt(n){ return SYM + parseFloat(n).toFixed(<?php echo $decimals; ?>); }
+
+var _dbt = {};
+function debounce(k,fn,ms){ clearTimeout(_dbt[k]); _dbt[k]=setTimeout(fn,ms);
+}
+
+var globalNonce = '';
+var globalRefreshNonce = '';
+
+function getNonce() {
+    if (globalNonce) return globalNonce;
+    var w = document.querySelector('.rcc-cart-wrap');
+    return w && w.dataset.nonce ? w.dataset.nonce : '';
+}
+function getRefreshNonce() {
+    if (globalRefreshNonce) return globalRefreshNonce;
+    var w = document.querySelector('.rcc-cart-wrap');
+    return w && w.dataset.refreshNonce ?
+    w.dataset.refreshNonce : '';
+}
+function storeNonces(d){
+    if(d.nonce) globalNonce = d.nonce;
+    if(d.refresh_nonce) globalRefreshNonce = d.refresh_nonce;
+}
+
+/* Explicitly sync with Elementor Checkout Widget only on intentional custom UI interaction */
+function triggerCheckoutRefresh() {
+    if (typeof jQuery !== 'undefined') {
+        jQuery(document.body).trigger('update_checkout');
+        jQuery(document.body).trigger('wc_update_cart');
+    }
+}
+
+/* ── syncWidgets: pure DOM writes across ALL instances ── */
+function syncWidgets(d){
+    if(!d) return;
+    storeNonces(d);
+    var cnt = (d.count !== undefined) ? parseInt(d.count,10) : null;
+    if(cnt !== null){
+        document.querySelectorAll('.rcc-summary-count').forEach(function(el){ el.textContent=cnt; });
+        document.querySelectorAll('.rcc-summary-label').forEach(function(el){
+            el.textContent = cnt===1 ? '1 item in cart' : cnt+' items in cart';
+        });
+        
+        // Hide/Show Totals box and Buttons based on cart count
+        document.querySelectorAll('.rcc-totals-wrap, .rcc-btn-checkout, .rcc-btn-continue').forEach(function(el) {
+            el.style.display = (cnt === 0) ? 'none' : 'block';
+        });
+    }
+
+    if(d.subtotal) document.querySelectorAll('.rcc-subtotal-val').forEach(function(el){ el.innerHTML=d.subtotal; });
+    if(d.total)    document.querySelectorAll('.rcc-total-val').forEach(function(el){ el.innerHTML=d.total; });
+    document.querySelectorAll('.rcc-discount-row').forEach(function(el){
+        if(d.discount_raw>0){
+            el.style.display='flex';
+            var v=el.querySelector('.rcc-discount-val');
+            if(v&&d.discount) v.innerHTML=d.discount;
+        } else { el.style.display='none'; }
+    });
+    if (d.shipping_html !== undefined) {
+        document.querySelectorAll('.rcc-shipping-inner').forEach(function(el) {
+            el.innerHTML = d.shipping_html;
+        });
+    }
+
+    if (d.subtotal_raw !== undefined && d.fs_threshold !== undefined) {
+        document.querySelectorAll('.rcc-fs-wrap').forEach(function(wrap) {
+            var isHardcoded = wrap.hasAttribute('data-hardcoded');
+            var threshold = isHardcoded ? parseFloat(wrap.dataset.threshold) : parseFloat(d.fs_threshold);
+
+            // Hide the Free Shipping bar if the cart count is 0 or threshold is invalid
+            if ((threshold <= 0 && !isHardcoded) || cnt === 0) {
+                wrap.style.display = 'none';
+                return;
+            } else {
+                wrap.style.display = 'block';
+            }
+
+            wrap.dataset.threshold = threshold; 
+            var subtotal  = parseFloat(d.subtotal_raw) || 0;
+            var remaining = Math.max(0, threshold - subtotal);
+            var percent   = threshold > 0 ? Math.min(100, (subtotal/threshold)*100) : 100;
+            
+            var msgEl  = wrap.querySelector('.rcc-fs-msg');
+            var fillEl = wrap.querySelector('.rcc-fs-bar-fill');
+            
+            if (fillEl) fillEl.style.width = percent + '%';
+            if (msgEl) {
+                var svgIcon = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align: text-bottom; margin-right: 6px; color: var(--rcc-accent);"><rect x="1" y="3" width="15" height="13"></rect><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"></polygon><circle cx="5.5" cy="18.5" r="2.5"></circle><circle cx="18.5" cy="18.5" r="2.5"></circle></svg>';
+                if (remaining > 0) {
+                    msgEl.innerHTML = svgIcon + 'Add <span class="rcc-fs-amount">' + fmt(remaining) + '</span> more for <strong>Free Shipping!</strong>';
+                } else {
+                    msgEl.innerHTML = svgIcon + '<strong>Congratulations!</strong> You get free shipping.';
+                }
+            }
+        });
+    }
+
+    var scfBar    = document.getElementById('scf-sticky-bar');
+    var scfCount  = document.getElementById('scf-item-count');
+    var scfLabel  = document.getElementById('scf-item-label');
+    var scfTotal  = document.getElementById('scf-total');
+    var scfBubble = document.getElementById('scf-bubble');
+    if(scfCount && cnt!==null){
+        scfCount.textContent = cnt;
+        if(scfLabel)  scfLabel.textContent  = cnt===1 ?
+        'ITEM' : 'ITEMS';
+        if(scfBubble) scfBubble.textContent = cnt;
+        if(scfBar) cnt>0 ? scfBar.classList.add('scf-bar--visible') : scfBar.classList.remove('scf-bar--visible');
+    }
+    if(scfTotal && d.total_plain) scfTotal.textContent = d.total_plain;
+}
+
+function applyCartHtml(res){
+    document.querySelectorAll('.rcc-cart-wrap').forEach(function(wrap) {
+        if(res.empty){
+            wrap.innerHTML =
+                '<div class="rcc-empty">' +
+                '<span class="rcc-empty-icon">&#128722;</span>' +
+                '<p>Your cart is empty.</p>' +
+                '<a href="'+SHOP_URL+'" class="rcc-btn-shop">Continue Shopping</a>' +
+                '</div>';
+        } else {
+            var list = wrap.querySelector('.rcc-items');
+            if(list){ 
+                list.innerHTML = res.html;
+            } else { 
+                wrap.innerHTML = '<ul class="rcc-items">' + res.html + '</ul>';
+            }
+        }
+    });
+    syncWidgets(res);
+}
+
+var _refreshing = false;
+var _refreshPending = false;
+var _refreshTimeout = null;
+/* Retrieves updated HTML/totals from the server passively. Does NOT trigger a checkout refresh loop.
+*/
+function refreshCart(){
+    if(_refreshing){ _refreshPending = true; return; }
+    _refreshing = true;
+    _refreshPending = false;
+    clearTimeout(_refreshTimeout);
+    _refreshTimeout = setTimeout(function(){ _refreshing=false; }, 8000);
+
+    var fd=new FormData();
+    fd.append('action','rcc_get_cart_html');
+    fd.append('nonce', getRefreshNonce());
+    fetch(AJAX_URL,{method:'POST',body:fd})
+        .then(function(r){ return r.json(); })
+        .then(function(r){
+            clearTimeout(_refreshTimeout);
+            _refreshing = false;
+            if(r.success) {
+                applyCartHtml(r.data);
+            }
+            if(_refreshPending){ _refreshPending=false; 
+            refreshCart(); }
+        })
+        .catch(function(){
+            clearTimeout(_refreshTimeout);
+            _refreshing = false;
+            if(_refreshPending){ _refreshPending=false; refreshCart(); }
+        });
+}
+
+function updateLineTotal(key,qty,price){
+    document.querySelectorAll('.rcc-line-total[data-line-key="'+key+'"]').forEach(function(el){
+        el.innerHTML = fmt(qty*price);
+    });
+}
+
+function triggerQtyUpdate(key,qty,price,itemEls){
+    updateLineTotal(key,qty,price);
+    itemEls.forEach(function(el){ el.style.opacity='0.65'; });
+    debounce('qty_'+key, function(){
+        var fd=new FormData();
+        fd.append('action','rcc_update_qty');
+        fd.append('cart_key',key);
+        fd.append('qty',qty);
+        fd.append('nonce',getNonce());
+        fetch(AJAX_URL,{method:'POST',body:fd})
+            .then(function(r){return r.json();})
+            .then(function(r){
+                itemEls.forEach(function(el){ el.style.opacity='1'; });
+                if(r.success) {
+                    syncWidgets(r.data);
+                    
+                    // Sync loop grid quantities on cart update
+                    if (typeof jQuery !== 'undefined') {
+                        jQuery.post(
+                            AJAX_URL,
+                            { action: 'cac_get_cart_state' },
+                            function(res) {
+                                if (res && res.success && typeof window._cacRestoreCartState === 'function') {
+                                    window._cacRestoreCartState(res.data);
+                                }
+                            }
+                        );
+                    }
+
+                    triggerCheckoutRefresh(); // User altered cart contents: safe to sync Elementor
+                }
+            })
+            .catch(function(){ itemEls.forEach(function(el){ el.style.opacity='1'; }); });
+    }, 500);
+}
+
+document.addEventListener('click', function(e) {
+    var target = e.target;
+    
+    // Plus/Minus Quantity Adjustment
+    var btn = target.closest('.rcc-qty-btn');
+    if (btn) {
+        var isMinus = btn.classList.contains('rcc-minus');
+        var key = btn.dataset.key;
+        var inputs = document.querySelectorAll('.rcc-qty-input[data-key="'+key+'"]');
+        var items = document.querySelectorAll('.rcc-item[data-key="'+key+'"]');
+        
+        if (inputs.length === 0) return;
+        var inp = inputs[0]; 
+        var val = parseInt(inp.value);
+        var price = parseFloat(inp.dataset.price);
+
+        if (isMinus && val > 1) {
+            val--;
+        } else if (!isMinus) {
+            var max = inp.max ? parseInt(inp.max) : Infinity;
+            if (val < max) val++;
+        } else if (isMinus && val === 1) {
+            // It's already 1 and the minus (trash) icon was clicked. Trigger item removal.
+            var rmBtn = items[0].querySelector('.rcc-remove');
+            if(rmBtn) rmBtn.click();
+            return;
+        } else {
+            return; 
+        }
+
+        inputs.forEach(function(i){ 
+            i.value = val; 
+            var disp = i.closest('.rcc-qty-stepper').querySelector('.rcc-qty-display');
+            if(disp) disp.textContent = val;
+        });
+
+        // Visually toggle between the minus and the trash icon
+        var minusBtn = inputs[0].closest('.rcc-qty-stepper').querySelector('.rcc-minus');
+        if (minusBtn) {
+            if (val === 1) {
+                minusBtn.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6M10 11v6M14 11v6M9 6V4h6v2"/></svg>';
+                minusBtn.classList.add('rcc-trash');
+            } else {
+                minusBtn.innerHTML = '&#8722;';
+                minusBtn.classList.remove('rcc-trash');
+            }
+        }
+        
+        triggerQtyUpdate(key, val, price, items);
+        return;
+    }
+
+    // Remove Item Button
+    var rmBtn = target.closest('.rcc-remove');
+    if (rmBtn) {
+        var key = rmBtn.dataset.key;
+        var nonce = rmBtn.dataset.nonce;
+        var items = document.querySelectorAll('.rcc-item[data-key="'+key+'"]');
+        
+        items.forEach(function(item){ item.classList.add('rcc-removing'); });
+        
+        setTimeout(function(){
+            var fd=new FormData();
+            fd.append('action','rcc_remove_item');
+            fd.append('cart_key',key);
+            fd.append('nonce',nonce);
+            fetch(AJAX_URL,{method:'POST',body:fd})
+                .then(function(r){return r.json();})
+                .then(function(r){
+                    if(r.success) {
+                        applyCartHtml(r.data);
+                        triggerCheckoutRefresh(); // User removed item: safe to sync Elementor
+
+                        /* ── FIX 2: Reset product-loop +Add buttons for removed product ──
+                         * After the cart changes, fetch the fresh cart state and pass it
+                         * to the CAC snippet's restoreCartState() so any product no longer
+                         * in the cart has its loop button reset back to "+Add" immediately,
+                         * without requiring a page refresh.
+                         * Requires CAC v4 snippet (exposes window._cacRestoreCartState).
+                         */
+                        if (typeof jQuery !== 'undefined') {
+                            jQuery.post(
+                                AJAX_URL,
+                                { action: 'cac_get_cart_state' },
+                                function(res) {
+                                    if (res && res.success && typeof window._cacRestoreCartState === 'function') {
+                                        window._cacRestoreCartState(res.data);
+                                    }
+                                }
+                            );
+                        }
+
+                    } else {
+                        items.forEach(function(item){ item.classList.remove('rcc-removing'); });
+                    }
+                });
+        }, 260);
+    }
+});
+var _lastOpen=0;
+function onOffCanvasOpen(){
+    var now=Date.now();
+    if(now-_lastOpen<1200) return;
+    _lastOpen=now;
+    refreshCart();
+}
+
+function findOffCanvasContainer(){
+    var w=document.querySelector('.rcc-cart-wrap[data-context="offcanvas"]');
+    if(!w) return null;
+    var el=w.parentElement;
+    while(el && el!==document.body){
+        if( el.hasAttribute('aria-hidden') || el.classList.contains('elementor-location-popup') || el.classList.contains('e-n-menu-offcanvas') || /off.?canvas|offcanvas|side.?panel|flyout|drawer/i.test(el.className||'') ){
+            return el;
+        }
+        el=el.parentElement;
+    }
+    return null;
+}
+
+function observeOffCanvas(container){
+    var obs=new MutationObserver(function(mutations){
+        mutations.forEach(function(m){
+            var el=m.target;
+            if(m.attributeName==='aria-hidden'){
+                if(el.getAttribute('aria-hidden')==='false') onOffCanvasOpen();
+                return;
+            }
+            if(m.attributeName==='class'){
+                 if(/active|open|visible/i.test(el.className||'')) onOffCanvasOpen();
+                return;
+            }
+            if(m.attributeName==='style'){
+                var st=window.getComputedStyle(el);
+                if(st.display!=='none'&&st.visibility!=='hidden'&&st.opacity!=='0') onOffCanvasOpen();
+            }
+        });
+    });
+    obs.observe(container,{attributes:true,attributeFilter:['aria-hidden','class','style','data-status']});
+}
+
+function setupOffCanvasDetector(){
+    var retries=0;
+    function attempt(){
+        var c=findOffCanvasContainer();
+        if(c){ observeOffCanvas(c);
+        return; }
+        if(++retries<4) setTimeout(attempt, 800*retries);
+    }
+    attempt();
+}
+
+function setupExternalListeners(){
+    if(typeof jQuery !== 'undefined'){
+        // Listen to Elementor's native update hooks
+        jQuery(document.body).on('updated_checkout added_to_cart removed_from_cart updated_cart_totals wc_fragments_refreshed', function(){ 
+            setTimeout(refreshCart, 350); 
+        });
+        /* ── FIX 1: Off-canvas showed N-1 items after add ──────────────────
+         * The old approach fired refreshCart() on click (700ms delay), but
+         * at that point CAC's own AJAX add-to-cart call hadn't completed yet,
+         * so the cart still had the OLD count.
+         *
+         * Fix: intercept jQuery.post so we can wrap the callback for any
+         * CAC action (add, update, remove) and fire refreshCart() AFTER
+         * the server responds — guaranteed to get the correct cart state.
+         * ────────────────────────────────────────────────────────────────── */
+        var _origPost = jQuery.post;
+        jQuery.post = function(url, data, callback) {
+            if (data && typeof data === 'object' && (
+                data.action === 'cac_add_to_cart'       ||
+                data.action === 'cac_update_qty'        ||
+                data.action === 'cac_remove_from_cart'  ||
+                data.action === 'cac_simple'            ||
+                data.action === 'cac_add_variation'     ||
+                data.action === 'cac_remove_variation'
+            )) {
+                var wrapped = function(res) {
+                    if (typeof callback === 'function') callback(res);
+                    // Small delay lets WC session persist before we read it
+                    setTimeout(refreshCart, 250);
+                };
+                return _origPost.call(this, url, data, wrapped);
+            }
+            return _origPost.apply(this, arguments);
+        };
+
+        // Fallback: wc_fragment_refresh covers any CAC action not caught above
+        jQuery(document.body).on('wc_fragment_refresh', function(){
+            setTimeout(refreshCart, 400);
+        });
+    }
+    
+    // Listen to WooCommerce blocks
+    document.addEventListener('wc:cart_item_added',   function(){ setTimeout(refreshCart,400); });
+    document.addEventListener('wc:cart_item_removed', function(){ setTimeout(refreshCart,400); });
+}
+
+document.addEventListener('DOMContentLoaded', function(){
+    setupOffCanvasDetector();
+    setupExternalListeners();
+});
+})();
+</script>
+    <?php
+}

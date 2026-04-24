@@ -1,0 +1,178 @@
+/**
+ * ============================================================
+ * CAC — Cart State Persistence on Page Refresh (v4)
+ * REPLACE your existing cac-restore-cart snippet in WPCode
+ * ============================================================
+ *
+ * v4 changes (sync fixes):
+ * - restoreCartState() is now exposed as window._cacRestoreCartState
+ *   so the Custom Cart snippet can call it after a removal to reset
+ *   product-loop +Add buttons without a full page refresh.
+ * - resetCartState() added: resets ALL .cac-wrap buttons back to
+ *   "+Add" state for products no longer in cart.
+ * ============================================================
+ */
+
+if ( ! defined( 'ABSPATH' ) ) exit;
+
+
+/* ================================================================
+   AJAX — Return current cart state as JSON
+   Called by JS on page load to restore button states
+   ================================================================ */
+add_action( 'wp_ajax_cac_get_cart_state',        'cac_ajax_get_cart_state' );
+add_action( 'wp_ajax_nopriv_cac_get_cart_state', 'cac_ajax_get_cart_state' );
+
+function cac_ajax_get_cart_state() {
+
+    // Ensure WC session & cart are fully loaded
+    if ( ! WC()->session ) {
+        WC()->initialize_session();
+    }
+    if ( ! WC()->cart ) {
+        WC()->initialize_cart();
+    }
+
+    WC()->cart->calculate_totals();
+
+    $cart_map = [];
+
+    foreach ( WC()->cart->get_cart() as $cart_item ) {
+
+        $pid          = (int) $cart_item['product_id'];
+        $variation_id = (int) ( $cart_item['variation_id'] ?? 0 );
+        $qty          = (int) $cart_item['quantity'];
+
+        if ( $variation_id ) {
+            if ( ! isset( $cart_map[ $pid ] ) ) {
+                $cart_map[ $pid ] = [];
+            }
+            $cart_map[ $pid ][] = [
+                'qty'          => $qty,
+                'variation_id' => $variation_id,
+                'attributes'   => $cart_item['variation'] ?? [],
+                'nonce'        => wp_create_nonce( 'cac_var_' . $pid ),
+            ];
+        } else {
+            $cart_map[ $pid ] = [
+                'qty'   => $qty,
+                'nonce' => wp_create_nonce( 'cac_' . $pid ),
+            ];
+        }
+    }
+
+    wp_send_json_success( $cart_map );
+}
+
+
+/* ================================================================
+   JS — Fetch cart state on load, restore button UI
+   ================================================================ */
+add_action( 'wp_footer', function () { ?>
+<script id="cac-restore">
+(function($){
+    'use strict';
+
+    var AJAX = '<?php echo esc_js( admin_url('admin-ajax.php') ); ?>';
+
+    /* ── Reset a single .cac-wrap back to "+Add" state ── */
+    function resetWrap( $wrap ) {
+        $wrap.find('.cac-qty').removeClass('active');
+        $wrap.find('.cac-btn').show();
+        $wrap.find('.cac-qty-num').text('1');
+        $wrap.removeData('variation-id variation-attrs variation-nonce');
+        $wrap.removeAttr('data-variation-id data-variation-attrs data-variation-nonce');
+    }
+
+    /* ── Apply cartMap to all .cac-wrap elements on page ── */
+    function restoreCartState( cartMap ) {
+
+        if ( ! cartMap || typeof cartMap !== 'object' ) {
+            // Empty cart — reset ALL wraps
+            $('.cac-wrap').each(function(){ resetWrap( $(this) ); });
+            return;
+        }
+
+        $('.cac-wrap').each(function(){
+            var $wrap = $(this);
+            var ptype = $wrap.data('product-type');
+            var pid   = String( $wrap.data('product-id') );
+
+            /* Match regardless of int/string key type */
+            var entry = cartMap[ pid ] !== undefined
+                ? cartMap[ pid ]
+                : cartMap[ parseInt(pid, 10) ];
+
+            if ( ! entry ) {
+                /* Product NOT in cart — reset to +Add */
+                resetWrap( $wrap );
+                return;
+            }
+
+            if ( ptype === 'simple' ) {
+
+                var qty = entry.qty || 1;
+
+                /* Stamp fresh nonce onto wrap for subsequent +/- clicks */
+                if ( entry.nonce ) {
+                    $wrap.data('nonce', entry.nonce);
+                    $wrap.attr('data-nonce', entry.nonce);
+                }
+
+                $wrap.find('.cac-btn').hide();
+                $wrap.find('.cac-qty').addClass('active');
+                $wrap.find('.cac-qty-num').text( qty );
+
+            } else if ( ptype === 'variable' && Array.isArray(entry) && entry.length > 0 ) {
+
+                var v = entry[0];
+
+                /*
+                 * Keep nonces strictly separate:
+                 * data-nonce      = cac_{pid}      — modal open (cac_get_variations)
+                 * variation-nonce = cac_var_{pid}  — qty +/- and remove
+                 */
+                $wrap.data('variation-id',    v.variation_id);
+                $wrap.data('variation-attrs', v.attributes);
+                $wrap.data('variation-nonce', v.nonce);
+
+                $wrap.find('.cac-btn').hide();
+                $wrap.find('.cac-qty').addClass('active');
+                $wrap.find('.cac-qty-num').text( v.qty || 1 );
+            }
+        });
+    }
+
+    /* ── Expose globally so Custom Cart snippet can call after removal ── */
+    window._cacRestoreCartState = restoreCartState;
+
+    /* ── Fetch from server then restore ── */
+    function fetchAndRestore() {
+        $.post( AJAX, { action: 'cac_get_cart_state' } )
+         .then(function( res ){
+             if ( res && res.success ) {
+                 restoreCartState( res.data );
+             }
+         });
+    }
+
+    /* ── Run on DOM ready ── */
+    $(function(){
+        fetchAndRestore();
+    });
+
+    /* ── Re-run after Elementor loop re-renders (pagination/filter) ── */
+    $(document).on(
+        'elementor/frontend/init elementor-pro/loop/after_render',
+        function(){ fetchAndRestore(); }
+    );
+
+    /* ── Re-run after WC cart fragments refresh ── */
+    $(document.body).on('wc_fragments_refreshed wc_fragments_loaded', function(){
+        fetchAndRestore();
+    });
+
+})(jQuery);
+</script>
+<?php
+}, 25 );

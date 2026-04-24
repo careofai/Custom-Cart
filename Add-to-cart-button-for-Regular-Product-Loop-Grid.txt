@@ -1,0 +1,153 @@
+
+/**
+ * ============================================================
+ * CAC — Full Width Button  [cac_button_full]
+ * ADD this as a NEW separate snippet in WPCode
+ * Requires cac-shortcode.php to be active — all AJAX handlers
+ * and modal logic are reused from that snippet.
+ * ============================================================
+ *
+ * USAGE IN ELEMENTOR LOOP ITEM TEMPLATE:
+ *   Add a "Shortcode" widget and paste: [cac_button_full]
+ *   Product ID is auto-detected from the loop context.
+ * ============================================================
+ */
+
+if ( ! defined( 'ABSPATH' ) ) exit;
+
+
+/* ================================================================
+   1. CSS — Full width variant styles
+   ================================================================ */
+add_action( 'wp_head', function () { ?>
+<style id="cac-full-styles">
+
+/* ── Wrapper stretches full width ── */
+.cac-wrap-full {
+    display: block;
+    width: 100%;
+}
+
+/* ── +Add Button — full width bar ── */
+.cac-wrap-full .cac-btn {
+    width: 100%;
+    justify-content: center;
+    padding: 12px 20px;
+    border-radius: 8px;
+    font-size: 14px;
+    gap: 7px;
+}
+
+/* ── Quantity selector — full width bar ── */
+.cac-wrap-full .cac-qty {
+    width: 100%;
+    border-radius: 8px;
+    justify-content: space-between;
+}
+.cac-wrap-full .cac-qty-btn {
+    width: 44px;
+    height: 44px;
+    font-size: 20px;
+}
+.cac-wrap-full .cac-qty-num {
+    flex: 1;
+    text-align: center;
+    font-size: 15px;
+}
+
+/* ── Out of Stock button ── */
+.cac-wrap-full .cac-btn-oos {
+    background:      #e8e8e8 !important;
+    border-color:    #e8e8e8 !important;
+    color:           #999 !important;
+    cursor:          not-allowed !important;
+    pointer-events:  none !important;
+    transform:       none !important;
+    box-shadow:      none !important;
+}
+.cac-wrap-full .cac-btn-oos svg {
+    display: none;
+}
+
+/* ── Mobile adjustments ── */
+@media (max-width: 767px) {
+
+    .cac-wrap-full .cac-btn {
+        padding:   10px 16px;
+        font-size: 13px;
+        /* override the small-button rule from cac-custom-style.css */
+        width: 100% !important;
+    }
+    .cac-wrap-full .cac-qty-btn {
+        width:     40px !important;
+        height:    40px !important;
+        font-size: 18px !important;
+    }
+    .cac-wrap-full .cac-qty-num {
+        font-size: 14px !important;
+    }
+    /* no margin-right needed — full width fills naturally */
+    .cac-wrap-full .cac-qty {
+        margin-right: 0 !important;
+    }
+}
+
+</style>
+<?php }, 6 ); // priority 6 = just after main cac-styles (priority 5)
+
+
+/* ================================================================
+   2. SHORTCODE [cac_button_full]
+   Same auto-detection logic as [cac_button]
+   Outputs cac-wrap-full class so CSS targets it separately
+   All AJAX + modal logic is inherited from cac-shortcode.php
+   ================================================================ */
+add_shortcode( 'cac_button_full', function ( $atts ) {
+
+    global $product, $post;
+
+    $wc_product = ( $product instanceof WC_Product ) ? $product : null;
+
+    if ( ! $wc_product && isset( $post->ID ) ) {
+        $wc_product = wc_get_product( $post->ID );
+    }
+
+    if ( ! $wc_product ) return '';
+
+    $product_id   = $wc_product->get_id();
+    $product_type = $wc_product->get_type();
+    $nonce        = wp_create_nonce( 'cac_' . $product_id );
+    $price_html   = $wc_product->get_price_html();
+    $in_stock     = $wc_product->is_in_stock();
+
+    ob_start(); ?>
+    <div class="cac-wrap cac-wrap-full"
+         data-product-id="<?php echo esc_attr( $product_id ); ?>"
+         data-product-type="<?php echo esc_attr( $product_type ); ?>"
+         data-nonce="<?php echo esc_attr( $nonce ); ?>"
+         data-price="<?php echo esc_attr( strip_tags( $price_html ) ); ?>"
+         data-name="<?php echo esc_attr( $wc_product->get_name() ); ?>">
+
+        <?php if ( ! $in_stock ) : ?>
+            <button class="cac-btn cac-btn-oos" type="button" disabled>
+                Out of Stock
+            </button>
+        <?php else : ?>
+            <button class="cac-btn" type="button">
+                <svg width="13" height="13" viewBox="0 0 12 12" fill="none" xmlns="http://www.w3.org/2000/svg">
+                    <path d="M6 1v10M1 6h10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+                </svg>
+                Add to Cart
+            </button>
+
+            <div class="cac-qty" role="group" aria-label="Quantity">
+                <button class="cac-qty-btn cac-minus" type="button" aria-label="Decrease">−</button>
+                <span class="cac-qty-num" aria-live="polite">1</span>
+                <button class="cac-qty-btn cac-plus" type="button" aria-label="Increase">+</button>
+            </div>
+        <?php endif; ?>
+
+    </div>
+    <?php
+    return ob_get_clean();
+} );

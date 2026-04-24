@@ -1,0 +1,380 @@
+
+/**
+ * ============================================================================
+ * WooCommerce Custom Variant & Quantity - FRESH START
+ * ============================================================================
+ * Built from scratch for single product template with page navigation
+ */
+
+if (!defined('ABSPATH')) exit;
+
+function custom_variant_quantity_system() {
+    if (!is_product() && !is_page()) return;
+    ?>
+    
+    <style>
+        /* Hide WooCommerce default elements */
+        .variations select,
+        .reset_variations {
+            display: none !important;
+        }
+
+        /* Variant buttons container */
+        .variations .value {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
+            align-items: center;
+        }
+
+        /* Variant button styling */
+        .variation-button {
+            padding: 8px 20px;
+            border: 1px solid #ddd;
+            background: #fff;
+            color: #333;
+            cursor: pointer;
+            border-radius: 4px;
+            font-size: 14px;
+            font-weight: 500;
+            transition: all 0.3s ease;
+            text-align: center;
+            min-width: 80px;
+            margin-bottom: 8px;
+        }
+
+        .variation-button:hover {
+            border-color: #8EC04D;
+        }
+
+        /* Selected state - Green theme color */
+        .variation-button.selected {
+            background: #8EC04D !important;
+            color: #fff !important;
+            border-color: #8EC04D !important;
+        }
+
+        /* Disabled state - Gray */
+        .variation-button.disabled {
+            opacity: 0.3;
+            cursor: not-allowed;
+            background: #7a7a7a !important;
+        }
+
+        /* Quantity controls */
+        .quantity {
+            display: flex;
+            align-items: center;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            width: fit-content;
+            background: #fff;
+            margin: 0 auto;
+        }
+
+        .quantity input[type="number"] {
+            -moz-appearance: textfield;
+            appearance: textfield;
+            border: none;
+            text-align: center;
+            width: 60px;
+            padding: 10px 5px;
+            font-size: 16px;
+            background: transparent;
+        }
+
+        .quantity input[type="number"]::-webkit-inner-spin-button,
+        .quantity input[type="number"]::-webkit-outer-spin-button {
+            -webkit-appearance: none;
+            margin: 0;
+        }
+
+        .quantity-button {
+            width: 40px;
+            height: 40px;
+            border: none;
+            background: transparent;
+            cursor: pointer;
+            font-size: 18px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            user-select: none;
+        }
+
+        .quantity-button:hover {
+            background: #f5f5f5;
+        }
+
+        /* Elementor widget adjustments */
+        .elementor-widget-wc-add-to-cart .variations tr {
+            display: flex;
+            flex-direction: row;
+            align-items: center;
+            margin-bottom: 15px;
+        }
+
+        .elementor-widget-wc-add-to-cart .variations .label {
+            margin-bottom: 0 !important;
+            margin-right: 20px;
+            font-weight: 600;
+            color: #333;
+            min-width: 100px;
+        }
+
+        /* Center variation price */
+        .single_variation_wrap .woocommerce-variation-price,
+        .single_variation_wrap .single_variation {
+            display: flex !important;
+            justify-content: center !important;
+            align-items: center !important;
+            text-align: center !important;
+            width: 100% !important;
+            margin: 10px 0 !important;
+        }
+
+        /* Disabled Add to Cart button */
+        .single_add_to_cart_button.disabled,
+        .single_add_to_cart_button:disabled,
+        .single_add_to_cart_button.wc-variation-selection-needed {
+            background-color: #7a7a7a !important;
+            color: #fff !important;
+            border-color: #7a7a7a !important;
+            cursor: not-allowed;
+            opacity: 0.7;
+        }
+
+        /* Mobile responsive */
+        @media (max-width: 768px) {
+            .elementor-widget-wc-add-to-cart .variations tr {
+                flex-direction: column;
+                align-items: center;
+                text-align: center;
+            }
+            
+            .elementor-widget-wc-add-to-cart .variations .label {
+                margin-bottom: 5px !important;
+                margin-right: 0;
+                min-width: auto;
+            }
+            
+            .variations .value {
+                justify-content: center;
+            }
+        }
+    </style>
+
+    <script>
+    (function($) {
+        'use strict';
+
+        // Main initialization function
+        function initializeVariantSystem() {
+            
+            // ===== VARIANT BUTTONS SETUP =====
+            $('.variations_form .variations select').each(function() {
+                var $select = $(this);
+                var $valueContainer = $select.closest('.value');
+                
+                // Skip if already has buttons
+                if ($valueContainer.find('.variation-button').length > 0) {
+                    return;
+                }
+                
+                // Create button container
+                var $buttonWrapper = $('<div class="variation-buttons-wrapper"></div>');
+                
+                // Create button for each option
+                $select.find('option').each(function() {
+                    var $option = $(this);
+                    var optionValue = $option.val();
+                    var optionText = $option.text();
+                    
+                    // Skip empty option
+                    if (!optionValue) return;
+                    
+                    // Create button
+                    var $button = $('<button>', {
+                        'type': 'button',
+                        'class': 'variation-button',
+                        'data-value': optionValue,
+                        'text': optionText
+                    });
+                    
+                    // Mark as selected if option is selected
+                    if ($option.prop('selected')) {
+                        $button.addClass('selected');
+                    }
+                    
+                    // Mark as disabled if option is disabled
+                    if ($option.prop('disabled')) {
+                        $button.addClass('disabled');
+                    }
+                    
+                    $buttonWrapper.append($button);
+                });
+                
+                // Add buttons to page
+                $valueContainer.append($buttonWrapper);
+                
+                // Auto-select first available variant if none selected
+                if (!$select.val()) {
+                    var $firstButton = $buttonWrapper.find('.variation-button:not(.disabled)').first();
+                    if ($firstButton.length) {
+                        setTimeout(function() {
+                            $firstButton.trigger('click');
+                        }, 100);
+                    }
+                }
+            });
+
+            // ===== QUANTITY BUTTONS SETUP =====
+            $('form.cart .quantity input[type="number"]').each(function() {
+                var $input = $(this);
+                var $qtyWrapper = $input.closest('.quantity');
+                
+                // Skip if already has buttons
+                if ($qtyWrapper.find('.quantity-button').length > 0) {
+                    return;
+                }
+                
+                // Create minus button
+                var $minusBtn = $('<button>', {
+                    'type': 'button',
+                    'class': 'quantity-button qty-minus',
+                    'html': '−'
+                });
+                
+                // Create plus button
+                var $plusBtn = $('<button>', {
+                    'type': 'button',
+                    'class': 'quantity-button qty-plus',
+                    'html': '+'
+                });
+                
+                // Insert buttons
+                $input.before($minusBtn);
+                $input.after($plusBtn);
+            });
+        }
+        
+        // ===== SYNC SINGLE PAGE QUANTITY FROM CART STATE =====
+        function syncSinglePageQuantity() {
+            if (!window._cacCartStateMap) return;
+            
+            var $form = $('form.cart');
+            if (!$form.length) return;
+            
+            var pid = $form.find('input[name="product_id"]').val() || $form.data('product_id') || $form.find('button[name="add-to-cart"]').val();
+            if (!pid) return;
+            
+            var variationId = $form.find('input[name="variation_id"]').val();
+            var entry = window._cacCartStateMap[pid] !== undefined ? window._cacCartStateMap[pid] : window._cacCartStateMap[parseInt(pid, 10)];
+            
+            var cartQty = 1;
+            if (entry) {
+                if (variationId && parseInt(variationId) > 0 && Array.isArray(entry)) {
+                    var vEntry = entry.find(function(v) { return parseInt(v.variation_id) === parseInt(variationId); });
+                    if (vEntry) cartQty = vEntry.qty;
+                } else if (!Array.isArray(entry)) {
+                    cartQty = entry.qty;
+                }
+            }
+            
+            var $input = $form.find('.quantity input[type="number"]');
+            if ($input.length) $input.val(cartQty);
+        }
+
+        // ===== EVENT HANDLERS (Delegated) =====
+        
+        // Variant button click
+        $(document).on('click', '.variation-button:not(.disabled)', function(e) {
+            e.preventDefault();
+            
+            var $clickedButton = $(this);
+            var selectedValue = $clickedButton.data('value');
+            var $container = $clickedButton.closest('.value');
+            var $select = $container.find('select');
+            
+            // Update button states
+            $container.find('.variation-button').removeClass('selected');
+            $clickedButton.addClass('selected');
+            
+            // Update select value and trigger change
+            $select.val(selectedValue).trigger('change');
+        });
+
+        // Quantity minus button
+        $(document).on('click', '.qty-minus', function(e) {
+            e.preventDefault();
+            
+            var $btn = $(this);
+            var $input = $btn.siblings('input[type="number"]');
+            var currentVal = parseInt($input.val()) || 1;
+            var minVal = parseInt($input.attr('min')) || 1;
+            
+            if (currentVal > minVal) {
+                $input.val(currentVal - 1).trigger('change');
+            }
+        });
+
+        // Quantity plus button
+        $(document).on('click', '.qty-plus', function(e) {
+            e.preventDefault();
+            
+            var $btn = $(this);
+            var $input = $btn.siblings('input[type="number"]');
+            var currentVal = parseInt($input.val()) || 1;
+            var maxVal = parseInt($input.attr('max')) || 99;
+            
+            if (currentVal < maxVal) {
+                $input.val(currentVal + 1).trigger('change');
+            }
+        });
+
+        // ===== INITIALIZATION =====
+        $(document).ready(function() {
+            // Initial setup
+            initializeVariantSystem();
+            
+            syncSinglePageQuantity();
+            
+            // Re-initialize when WooCommerce updates variations
+            $('.variations_form').on('woocommerce_update_variation_values', function() {
+                // Remove old buttons
+                $(this).find('.variation-button').remove();
+                $(this).find('.variation-buttons-wrapper').remove();
+                
+                // Reinitialize
+                initializeVariantSystem();
+            });
+            
+            // Sync quantity when variations change
+            $('.variations_form').on('show_variation hide_variation', function() {
+                syncSinglePageQuantity();
+            });
+        });
+        
+        // Sync quantity when cart state is restored
+        $(document.body).on('cac_cart_state_restored', syncSinglePageQuantity);
+
+    })(jQuery);
+    </script>
+    
+    <?php
+}
+add_action('wp_footer', 'custom_variant_quantity_system', 999);
+
+// Set quantity limits
+add_filter('woocommerce_quantity_input_args', function($args, $product) {
+    $args['min_value'] = 1;
+    $args['max_value'] = 99;
+    return $args;
+}, 10, 2);
+
+// Ensure WooCommerce variation script is loaded
+add_action('wp_enqueue_scripts', function() {
+    if (is_product()) {
+        wp_enqueue_script('wc-add-to-cart-variation');
+    }
+});
