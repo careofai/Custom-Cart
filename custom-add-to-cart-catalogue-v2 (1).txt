@@ -68,6 +68,20 @@ add_action( 'wp_head', function () { ?>
     pointer-events: none;
 }
 
+/* ── Out of Stock button ── */
+.cac-wrap .cac-btn-oos {
+    background:      #e8e8e8 !important;
+    border-color:    #e8e8e8 !important;
+    color:           #999 !important;
+    cursor:          not-allowed !important;
+    pointer-events:  none !important;
+    transform:       none !important;
+    box-shadow:      none !important;
+}
+.cac-wrap .cac-btn-oos svg {
+    display: none;
+}
+
 /* ── Quantity Selector ── */
 .cac-qty {
     display: none;
@@ -304,6 +318,20 @@ add_action( 'wp_head', function () { ?>
     box-shadow:   0 4px 14px rgba(142, 192, 77, 0.35) !important;
 }
 
+/* ── Out of Stock button ── */
+.cac-wrap .cac-btn-oos {
+    background:      #e8e8e8 !important;
+    border-color:    #e8e8e8 !important;
+    color:           #999 !important;
+    cursor:          not-allowed !important;
+    pointer-events:  none !important;
+    transform:       none !important;
+    box-shadow:      none !important;
+}
+.cac-wrap .cac-btn-oos svg {
+    display: none;
+}
+
 /* ── Quantity Selector ── */
 .cac-qty {
     border-color: var(--cac-color) !important;
@@ -458,6 +486,7 @@ add_shortcode( 'cac_button', function ( $atts ) {
     $is_variable  = ( $product_type === 'variable' );
     $nonce        = wp_create_nonce( 'cac_' . $product_id );
     $price_html   = $wc_product->get_price_html();
+    $in_stock     = $wc_product->is_in_stock();
 
     ob_start(); ?>
     <div class="cac-wrap"
@@ -467,18 +496,24 @@ add_shortcode( 'cac_button', function ( $atts ) {
          data-price="<?php echo esc_attr( strip_tags( $price_html ) ); ?>"
          data-name="<?php echo esc_attr( $wc_product->get_name() ); ?>">
 
-        <button class="cac-btn" type="button">
-            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <path d="M6 1v10M1 6h10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
-            </svg>
-            Add
-        </button>
+        <?php if ( ! $in_stock ) : ?>
+            <button class="cac-btn cac-btn-oos" type="button" disabled>
+                Out of Stock
+            </button>
+        <?php else : ?>
+            <button class="cac-btn" type="button">
+                <svg width="12" height="12" viewBox="0 0 12 12" fill="none" xmlns="http://www.w3.org/2000/svg">
+                    <path d="M6 1v10M1 6h10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+                </svg>
+                Add
+            </button>
 
-        <div class="cac-qty" role="group" aria-label="Quantity">
-            <button class="cac-qty-btn cac-minus" type="button" aria-label="Decrease">−</button>
-            <span class="cac-qty-num" aria-live="polite">1</span>
-            <button class="cac-qty-btn cac-plus" type="button" aria-label="Increase">+</button>
-        </div>
+            <div class="cac-qty" role="group" aria-label="Quantity">
+                <button class="cac-qty-btn cac-minus" type="button" aria-label="Decrease">−</button>
+                <span class="cac-qty-num" aria-live="polite">1</span>
+                <button class="cac-qty-btn cac-plus" type="button" aria-label="Increase">+</button>
+            </div>
+        <?php endif; ?>
 
     </div>
     <?php

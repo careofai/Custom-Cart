@@ -86,6 +86,8 @@ add_action( 'wp_footer', function () { ?>
 
     /* ── Apply cartMap to all .cac-wrap elements on page ── */
     function restoreCartState( cartMap ) {
+        window._cacCartStateMap = cartMap;
+        $(document.body).trigger('cac_cart_state_restored');
 
         if ( ! cartMap || typeof cartMap !== 'object' ) {
             // Empty cart — reset ALL wraps
