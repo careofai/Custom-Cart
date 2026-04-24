@@ -368,7 +368,9 @@ add_action('wp_footer', 'custom_variant_quantity_system', 999);
 // Set quantity limits
 add_filter('woocommerce_quantity_input_args', function($args, $product) {
     $args['min_value'] = 1;
-    $args['max_value'] = 99;
+    if ( ! isset( $args['max_value'] ) || $args['max_value'] === '' || $args['max_value'] > 99 ) {
+        $args['max_value'] = 99;
+    }
     return $args;
 }, 10, 2);
 
